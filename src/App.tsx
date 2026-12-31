@@ -1,22 +1,22 @@
-
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
-import { AnimatePresence } from 'framer-motion';
-import Index from "./pages/Index";
-import Dashboard from "./pages/Dashboard";
-import Map from "./pages/Map";
-import EmbedMap from "./pages/EmbedMap";
-import LearnPage from "./pages/LearnPage";
-import Contact from "./pages/Contact"
-import NotFound from "./pages/NotFound";
-import AboutPage from "./pages/AboutPage";
-import NetworkHealth from "./pages/NetworkHealth";
-import { useEffect } from "react";
+import { lazy, Suspense } from "react";
 import ScrollToTop from "./components/ScrollToTop";
-// import Soundscape from './components/Soundscape';
+
+// Each page loads on demand, so the Google Sites embed only downloads the
+// map instead of every page's charts and animations.
+const Index = lazy(() => import("./pages/Index"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Map = lazy(() => import("./pages/Map"));
+const EmbedMap = lazy(() => import("./pages/EmbedMap"));
+const LearnPage = lazy(() => import("./pages/LearnPage"));
+const Contact = lazy(() => import("./pages/Contact"));
+const NotFound = lazy(() => import("./pages/NotFound"));
+const AboutPage = lazy(() => import("./pages/AboutPage"));
+const NetworkHealth = lazy(() => import("./pages/NetworkHealth"));
 
 const queryClient = new QueryClient();
 
@@ -29,22 +29,21 @@ const App = () => {
       <TooltipProvider>
         <Toaster />
         <Sonner position="top-right" closeButton richColors />
-        {/* <Soundscape /> */}
         <BrowserRouter>
-        <ScrollToTop />
-          <AnimatePresence mode="wait">
+          <ScrollToTop />
+          <Suspense fallback={null}>
             <Routes>
               <Route path="/" element={<Index />} />
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/map" element={<Map />} />
               <Route path="/embed/map" element={<EmbedMap />} />
               <Route path="/learn" element={<LearnPage />} />
-              <Route path="*" element={<NotFound />} />
               <Route path="/contact" element={<Contact />} />
               <Route path="/about" element={<AboutPage />} />
               <Route path="/network" element={<NetworkHealth />} />
+              <Route path="*" element={<NotFound />} />
             </Routes>
-          </AnimatePresence>
+          </Suspense>
         </BrowserRouter>
       </TooltipProvider>
     </QueryClientProvider>
