@@ -1,358 +1,296 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  LineChart,
-  // BarChart, // BarChart was imported but not used, consider removing if not planned for use
-  Line,
-  // Bar, // Bar was imported but not used
+  AreaChart,
+  Area,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
-  Legend,
+  ReferenceArea,
   ResponsiveContainer,
-  Text,
 } from 'recharts';
+import { Loader2 } from 'lucide-react';
 import { API } from '@/config/api';
-import { apiGet } from '@/lib/queryClient';
-// import { formatPM25 } from '@/utils/aqiUtils'; // This import was present but not used in the provided code.
+import { apiGet, prefetch } from '@/lib/queryClient';
+import { AQI_BREAKPOINTS, getAQICategory } from '@/utils/aqiUtils';
+
+type Range = '24h' | '7d' | '30d';
 
 interface AQIChartProps {
-  type?: 'line' | 'bar'; // 'bar' type would require BarChart and Bar components
+  type?: 'line' | 'bar';
   data?: any[];
-  timeRange?: '24h' | '7d' | '30d';
+  timeRange?: Range;
   sensorId?: string;
   selectedMetric?: string;
   height?: number;
   onDataLoaded?: () => void;
+  onLoadingChange?: (loading: boolean) => void;
 }
 
-const metricAliasMap: Record<string, string> = {
-  // Example: 'ozone': 'O3',
+interface Point {
+  label: string; // axis tick
+  full: string;  // tooltip heading
+  value: number | null;
+}
+
+const METRIC_NAMES: Record<string, string> = {
+  'pm2.5': 'PM2.5', pm10: 'PM10', pm4: 'PM4', pm1: 'PM1',
+  temperature: 'Temperature', humidity: 'Humidity', pressure: 'Pressure',
+  voc: 'VOC index', nox: 'NOx index',
 };
 
+const METRIC_UNITS: Record<string, string> = {
+  'pm2.5': 'µg/m³', pm10: 'µg/m³', pm4: 'µg/m³', pm1: 'µg/m³',
+  temperature: '°C', humidity: '%', pressure: 'hPa', voc: '', nox: '',
+};
+
+const METRIC_COLORS: Record<string, string> = {
+  pm10: '#65a30d', pm4: '#84cc16', pm1: '#7a9c1f',
+  temperature: '#f97316', humidity: '#06b6d4', pressure: '#a855f7',
+  voc: '#10b981', nox: '#f43f5e',
+};
+
+const DECIMALS: Record<string, number> = { humidity: 0, pressure: 0, voc: 0, nox: 0 };
+
+const params = (range: Range, sensorId: string, metric: string) =>
+  range === '24h'
+    ? ([API.hourly, { sensor_id: sensorId, metric }] as const)
+    : ([API.historical, { time_range: range, sensor_id: sensorId, metric }] as const);
+
+const hourKey = (d: Date) => d.toISOString().slice(0, 13) + ':00:00';
+
+/** 24 clock-hour slots ending now; hours with no readings stay empty so gaps show. */
+function hourlyPoints(rows: any[], metric: string): Point[] {
+  const byHour = new Map(rows.map((r) => [r.time, r[metric]]));
+  const now = new Date();
+  now.setUTCMinutes(0, 0, 0);
+  const points: Point[] = [];
+  for (let i = 23; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 3600_000);
+    const v = byHour.get(hourKey(d));
+    points.push({
+      label: d.toLocaleTimeString([], { hour: 'numeric' }),
+      full: d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }),
+      value: typeof v === 'number' ? v : null,
+    });
+  }
+  return points;
+}
+
+function dailyPoints(rows: any[], metric: string, range: Range): Point[] {
+  const days = range === '7d' ? 7 : 30;
+  const cutoff = Date.now() - days * 86_400_000;
+  return rows
+    .filter((r) => new Date(r.timestamp).getTime() > cutoff) // timestamps are local midnight
+    .map((r) => {
+      const d = new Date(r.timestamp);
+      return {
+        label: range === '7d'
+          ? d.toLocaleDateString([], { weekday: 'short' })
+          : d.toLocaleDateString([], { month: 'short', day: 'numeric' }),
+        full: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }),
+        value: typeof r[metric] === 'number' ? r[metric] : null,
+      };
+    });
+}
+
+function yDomain(metric: string, values: number[]): [number, number] {
+  const max = values.length ? Math.max(...values) : 0;
+  const min = values.length ? Math.min(...values) : 0;
+  switch (metric) {
+    case 'pm2.5': return [0, Math.max(12, Math.ceil(max * 1.25))]; // keeps the Good/Moderate line in view
+    case 'humidity': return [0, 100];
+    case 'temperature':
+    case 'pressure': return [Math.floor(min - 3), Math.ceil(max + 3)]; // can go below 0 °C
+    case 'voc': return [0, Math.max(200, Math.ceil(max * 1.2))];
+    case 'nox': return [0, Math.max(5, Math.ceil(max * 1.2))];
+    default: return [0, Math.max(10, Math.ceil(max * 1.25))];
+  }
+}
+
 const AQIChart: React.FC<AQIChartProps> = ({
-  type = 'line', // Currently, only LineChart is implemented
-  data,
   timeRange = '24h',
   sensorId,
   height = 300,
-  selectedMetric,
+  selectedMetric = 'pm2.5',
   onDataLoaded,
+  onLoadingChange,
 }) => {
-  const dataKey = metricAliasMap[selectedMetric!] || selectedMetric!;
-  const [chartData, setChartData] = useState<any[]>([]);
+  const metric = selectedMetric;
+  const [points, setPoints] = useState<Point[]>([]);
+  // What the points on screen are, which lags the selection while the next range/metric loads.
+  const [shown, setShown] = useState<{ range: Range; metric: string }>({ range: timeRange, metric: selectedMetric })
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
-    if (!selectedMetric) {
-      setLoading(false);
-      setError('No metric selected.');
-      return;
-    }
-    if (data || !sensorId) {
-        if (data) {
-            setChartData(data);
-            setLoading(false);
-        } else if (!sensorId && !data) { // Handle case where sensorId is missing and no data is provided
-            setLoading(false);
-            // setError('Sensor ID is required to fetch data.'); // Or set chartData to []
-            setChartData([]);
-        }
-        return;
-    }
+    if (!sensorId) return;
+    let cancelled = false; // a newer selection wins even if an older request finishes later
+    setLoading(true);
+    onLoadingChange?.(true);
+    setError(false);
 
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        setError(null); 
-
-        let responseData;
-        const backendField = metricAliasMap[selectedMetric!] || selectedMetric!;
-
-        if (timeRange === '24h') {
-          const response = await apiGet(API.hourly, {
-              sensor_id: sensorId,
-              metric: backendField, 
-            });
-
-          responseData = response.data.map((item: any) => ({
-            time: new Date(item.time+'Z').toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
-            [dataKey]: item[backendField],
-          }));
-        } else {
-          // Fetch historical data from /api/historical
-          const response = await apiGet(API.historical, { 
-              time_range: timeRange,
-              sensor_id: sensorId,
-              metric: backendField,
-            });
-
-          const now = new Date();
-          // Start with the full data from the API response for the historical range
-          let filteredHistoricalData = [...response.data];
-
-          if (timeRange === '7d') {
-            const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-            filteredHistoricalData = filteredHistoricalData
-              .filter((item: any) => new Date(item.timestamp) > sevenDaysAgo);
-            // REMOVED: .filter((_: any, i: number) => i % 6 === 0); 
-            // Now all data points within the last 7 days will be included.
-          } else if (timeRange === '30d') {
-            const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-            filteredHistoricalData = filteredHistoricalData
-              .filter((item: any) => new Date(item.timestamp) > thirtyDaysAgo);
-            // REMOVED: .filter((_: any, i: number) => i % 24 === 0); 
-            // Now all data points within the last 30 days will be included.
-            // If 30 points are too many for the X-axis, consider a less aggressive sampling,
-            // e.g., filteredHistoricalData = filteredHistoricalData.filter((_: any, i: number) => i % 2 === 0); // for every other day
-          }
-
-          responseData = filteredHistoricalData.map((item: any) => ({
-            ...item, 
-            time: new Date(item.timestamp).toLocaleDateString([], {month: 'numeric', day: 'numeric'}), // local day, e.g. "5/14"
-            [dataKey]: item[backendField],
-          }));
-        }
-
-        setChartData(responseData);
+    const [url, query] = params(timeRange, sensorId, metric);
+    apiGet(url, query)
+      .then(({ data }) => {
+        if (cancelled) return;
+        setPoints(timeRange === '24h' ? hourlyPoints(data, metric) : dailyPoints(data, metric, timeRange));
+        setShown({ range: timeRange, metric });
         onDataLoaded?.();
-        setError(null);
-        
-      } catch (err) {
-        console.error("Error fetching chart data:", err);
-        setError(`Failed to load chart data for ${selectedMetric}.`);
-      } finally {
+      })
+      .catch(() => { if (!cancelled) setError(true); })
+      .finally(() => {
+        if (cancelled) return;
         setLoading(false);
-      }
-    };
+        onLoadingChange?.(false);
+      });
 
-    fetchData();
-  }, [sensorId, timeRange, data, selectedMetric, dataKey]);
+    // If the viewer stays on this sensor and metric, load the other ranges in
+    // the background so switching to them is instant.
+    const warm = setTimeout(() => {
+      (['24h', '7d', '30d'] as Range[])
+        .filter((r) => r !== timeRange)
+        .forEach((r) => {
+          const [u, q] = params(r, sensorId, metric);
+          prefetch(u, q);
+        });
+    }, 1000);
 
-  const finalData = data || chartData;
+    return () => { cancelled = true; clearTimeout(warm); };
+  }, [sensorId, timeRange, metric]);
 
-  const getMaxValue = () => {
-    if (!selectedMetric || finalData.length === 0) return 100; 
-    const values = finalData.map(d => d[dataKey!] ?? 0).filter(v => typeof v === 'number');
-    if (values.length === 0) return 100; 
-    const max = Math.max(...values);
-
-    const metricMaxStrategies: Record<string, () => number> = {
-      'pm2.5': () => Math.ceil(Math.min(Math.max(10, max * 1.2), 500)),
-      'pm10': () => Math.ceil(Math.min(Math.max(10, max * 1.2), 500)),
-      'pm4': () => Math.ceil(Math.min(Math.max(10, max * 1.2), 500)),
-      'pm1': () => Math.ceil(Math.min(Math.max(10, max * 1.2), 500)),
-      'temperature': () => Math.ceil(max + 5),
-      'humidity': () => 100,
-      'pressure': () => Math.ceil(max + 10),
-      // Sensirion VOC/NOx indexes run 0-500 with 100 as the ambient baseline.
-      'voc': () => 500,
-      'nox': () => 500,
-      'NO2': () => Math.ceil(Math.min(Math.max(0.1, max * 1.2), 5)),
-      'O3': () => Math.ceil(Math.min(Math.max(0.1, max * 1.2), 5)),
-      'SO2': () => Math.ceil(Math.min(Math.max(0.1, max * 1.2), 5)),
-    };
-
-    const fallback = () => Math.ceil(Math.max(10, max * 1.1)); 
-    return (metricMaxStrategies[selectedMetric!] || fallback)();
-  };
-
-  const metricColors: Record<string, string> = {
-    // Chart colors (non-primary categories kept as distinct hues so a user
-    // comparing multiple metrics can tell them apart; the brand olive is
-    // reserved for primary UI accents elsewhere so it doesn't bleed into
-    // "this is PM2.5" signaling).
-    'pm2.5': '#7a9c1f',
-    'pm10': '#a3b76e',
-    'pm4': '#c0d090',
-    'pm1': '#d9e2b3',
-    'temperature': '#f97316',
-    'humidity': '#06b6d4',
-    'pressure': '#a855f7',
-    'voc': '#10b981',
-    'nox': '#f43f5e',
-    'NO2': '#ef4444',
-    'O3': '#22c55e',
-    'SO2': '#eab308',
-  };
-  const chartColor = metricColors[selectedMetric || 'pm2.5'] || '#64748b';
-
-  const metricUnits: Record<string, string> = {
-    'pm2.5': 'µg/m³',
-    'pm10': 'µg/m³',
-    'pm4': 'µg/m³',
-    'pm1': 'µg/m³',
-    'temperature': '°C',
-    'humidity': '%',
-    'pressure': 'hPa',
-    'voc': 'index',
-    'nox': 'index',
-    'NO2': 'ppm',
-    'O3': 'ppm',
-    'SO2': 'ppm',
-  };
-  const yLabel = metricUnits[selectedMetric || 'pm2.5'] || '';
-
-  const maxValue = getMaxValue();
-
-  const CustomTooltip = ({ active, payload, label }: any) => {
-    if (active && payload && payload.length && selectedMetric) {
-      return (
-        <div className="bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm p-3 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 text-sm">
-          <p className="font-semibold text-gray-700 mb-1">{label}</p>
-          {payload.map((entry: any, index: number) => (
-            <p key={`item-${index}`} style={{ color: entry.color }} className="text-gray-600">
-              {entry.name}: <span className="font-bold">{entry.value}</span> {metricUnits[selectedMetric]}
-            </p>
-          ))}
-        </div>
-      );
-    }
-    return null;
-  };
-
-  // Condition for loading or no data
-  const showLoadingOrNoData = (loading && finalData.length === 0) || (!loading && finalData.length === 0 && !error && sensorId);
-
-if (showLoadingOrNoData) {
-  return (
-    <div className="w-full h-[300px] flex flex-col items-center justify-center animate-fade-in">
-      <div className="relative w-16 h-16 mb-4">
-        {/* Outer glowing halo spinner */}
-        <div className="absolute inset-0 rounded-full border-[6px] border-t-transparent border-l-transparent border-primary animate-spin-slow blur-sm opacity-80 shadow-[0_0_30px_rgba(122,156,31,0.4)]" />
-
-        {/* Mid ring - counter-rotating blur ring */}
-        <div className="absolute inset-1 rounded-full border-[4px] border-r-transparent border-b-transparent border-sky-400 animate-spin-reverse blur-[2px] opacity-90 shadow-[0_0_12px_rgba(56,189,248,0.5)]" />
-
-        {/* Inner aura ring */}
-        <div className="absolute inset-[6px] rounded-full border-[2px] border-primary/20 animate-pulse-slow" />
-
-        {/* Center pulse dot */}
-        <div className="absolute inset-0 flex items-center justify-center">
-          <div className="relative w-3.5 h-3.5 rounded-full bg-primary shadow-[0_0_10px_rgba(122,156,31,0.6)]">
-            <div className="absolute inset-0 rounded-full bg-primary/60 opacity-50 animate-ping-fast blur-[2px]" />
-          </div>
-        </div>
-      </div>
-
-      <p className="text-sm text-center text-gray-500 animate-pulse-slow tracking-wide">
-        {loading
-          ? `Fetching ${selectedMetric || 'air quality'} data...`
-          : `No data available for ${selectedMetric || 'the selected metric'}.`}
-      </p>
-    </div>
+  const values = useMemo(
+    () => points.map((p) => p.value).filter((v): v is number => v != null),
+    [points],
   );
-}
+  const m = shown.metric;
+  const [yMin, yMax] = yDomain(m, values);
+  const unit = METRIC_UNITS[m] ?? '';
+  const decimals = DECIMALS[m] ?? 1;
+  const isPM25 = m === 'pm2.5';
+  const color = METRIC_COLORS[m] ?? '#64748b';
+  const gradientId = `fill-${m.replace(/[^a-z0-9]/gi, '')}`;
 
-  if (error) {
+  // AQI category bands behind PM2.5, edge to edge (9.0 to 35.4, not 9.1).
+  const bands = isPM25
+    ? AQI_BREAKPOINTS.map((bp, i) => ({
+        from: i === 0 ? 0 : AQI_BREAKPOINTS[i - 1].max,
+        to: bp.max,
+        color: bp.color,
+        name: bp.category === 'Unhealthy for Sensitive Groups' ? 'Sensitive groups' : bp.category,
+      })).filter((b) => b.from < yMax)
+    : [];
+
+  const ChartTooltip = ({ active, payload }: any) => {
+    if (!active || !payload?.length) return null;
+    const p: Point = payload[0].payload;
+    if (p.value == null) return null;
+    const cat = isPM25 ? getAQICategory(p.value) : null;
     return (
-      <div className="w-full h-[300px] flex flex-col items-center justify-center text-red-600 p-4 bg-red-50 rounded-lg">
-        <svg xmlns="http://www.w3.org/2000/svg" className="h-12 w-12 mb-2 text-red-400" viewBox="0 0 20 20" fill="currentColor">
-          <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-        </svg>
-        <p className="font-semibold">Error Loading Chart</p>
-        <p className="text-sm text-center">{error}</p>
+      <div className="rounded-lg border border-border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-md">
+        <p className="text-xs text-muted-foreground">{p.full}</p>
+        <p className="font-semibold tabular-nums">
+          {p.value.toFixed(decimals)} {unit}
+        </p>
+        {cat && (
+          <p className="flex items-center gap-1.5 text-xs">
+            <span className="h-2 w-2 rounded-full" style={{ backgroundColor: cat.color }} />
+            {cat.category}
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  if (error && points.length === 0) {
+    return (
+      <div className="flex items-center justify-center rounded-lg bg-muted/40 text-sm text-muted-foreground" style={{ height }}>
+        Couldn't load this chart. Try again in a minute.
       </div>
     );
   }
-  
-  if (!selectedMetric) {
+
+  if (points.length === 0) {
     return (
-      <div className="w-full h-[300px] flex items-center justify-center text-gray-500">
-        Please select a metric to display the chart.
+      <div className="flex items-center justify-center rounded-lg bg-muted/40 animate-pulse" style={{ height }}>
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
       </div>
     );
   }
-
-  // If after all checks, finalData is still empty (e.g. API returned empty for a valid query)
-  if (finalData.length === 0) {
-    return (
-         <div className="w-full h-[300px] flex flex-col items-center justify-center">
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-12 w-12 mb-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <p className="text-sm text-center text-gray-500">
-                No data points available for {selectedMetric} in the selected range.
-            </p>
-        </div>
-    );
-  }
-
 
   return (
-    <div className="w-full overflow-hidden bg-white dark:bg-gray-900 p-2 rounded-xl shadow-lg">
-      <ResponsiveContainer width="100%" height={height}>
-        <LineChart data={finalData} margin={{ top: 5, right: 20, left: 10, bottom: 30 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-          <XAxis
-            dataKey="time"
-            tick={(props) => {
-              const { x, y, payload } = props;
-              return (
-                <Text
-                  x={x}
-                  y={y}
-                  dy={10} 
-                  angle={-35} 
-                  textAnchor="end"
-                  fontSize={10}
-                  fill="#6b7280" 
-                >
-                  {payload.value}
-                </Text>
-              );
-            }}
-            height={50} 
-            interval="preserveStartEnd" 
-          />
-          <YAxis
-            label={{
-              value: yLabel,
-              angle: -90,
-              position: 'insideLeft',
-              fill: '#4b5563', 
-              fontSize: 12,
-              dy: 30, 
-            }}
-            domain={[0, maxValue]}
-            tick={{ fontSize: 10, fill: '#6b7280' }}
-            stroke="#d1d5db"
-            width={40}
-          />
-          <Tooltip content={<CustomTooltip />} />
-          <Legend
-            formatter={(value, entry) => <span style={{ color: entry.color }}>{value}</span>}
-            wrapperStyle={{ 
-              paddingTop: '5px',
-              fontSize: '12px'
-            }}
-            verticalAlign="bottom"
-            align="center"
-          />
-          <Line
-            type="monotone"
-            dataKey={dataKey} 
-            name={selectedMetric?.toUpperCase()}
-            stroke={chartColor}
-            fillOpacity={0.1} 
-            strokeWidth={2.5}
-            dot={{ r: 3, strokeWidth: 1, fill: chartColor }}
-            activeDot={{ r: 6, stroke: '#ffffff', strokeWidth: 2, fill: chartColor }}
-            animationDuration={1000}
-            connectNulls={true} 
-          />
-        </LineChart>
-      </ResponsiveContainer>
-      <p className="text-xs text-gray-400 -mt-1 text-center">
-  {timeRange === '24h'
-    ? 'Values shown are hourly averages.'
-    : 'Values shown are daily averages.'}
-    </p>
-
+    <div className="relative">
+      {loading && (
+        <div className="absolute right-2 top-2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-background/90 px-2.5 py-1 text-xs text-muted-foreground shadow-sm">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          Loading
+        </div>
+      )}
+      {!loading && values.length === 0 && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center text-sm text-muted-foreground">
+          No {METRIC_NAMES[m] ?? m} readings in this range.
+        </div>
+      )}
+      <div className={`transition-opacity duration-200 ${loading ? 'opacity-40' : 'opacity-100'} text-slate-700 dark:text-slate-200`}>
+        <ResponsiveContainer width="100%" height={height}>
+          <AreaChart data={points} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+            <defs>
+              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={color} stopOpacity={0.35} />
+                <stop offset="100%" stopColor={color} stopOpacity={0.02} />
+              </linearGradient>
+            </defs>
+            {bands.map((b) => (
+              <ReferenceArea
+                key={b.name}
+                y1={b.from}
+                y2={Math.min(b.to, yMax)}
+                fill={b.color}
+                fillOpacity={0.13}
+                strokeOpacity={0}
+                ifOverflow="hidden"
+                label={
+                  (Math.min(b.to, yMax) - b.from) / yMax > 0.12
+                    ? { value: b.name, position: 'insideTopRight', fontSize: 10, fill: '#64748b' }
+                    : undefined
+                }
+              />
+            ))}
+            <CartesianGrid vertical={false} stroke="#94a3b8" strokeOpacity={0.2} />
+            <XAxis
+              dataKey="label"
+              tick={{ fontSize: 11, fill: '#94a3b8' }}
+              tickLine={false}
+              axisLine={false}
+              interval="preserveStartEnd"
+              minTickGap={shown.range === '24h' ? 28 : 16}
+            />
+            <YAxis
+              domain={[yMin, yMax]}
+              allowDataOverflow
+              tick={{ fontSize: 11, fill: '#94a3b8' }}
+              tickLine={false}
+              axisLine={false}
+              width={44}
+            />
+            <Tooltip content={<ChartTooltip />} cursor={{ stroke: '#94a3b8', strokeDasharray: '3 3' }} />
+            <Area
+              type="monotone"
+              dataKey="value"
+              stroke={isPM25 ? 'currentColor' : color}
+              strokeWidth={2}
+              fill={isPM25 ? 'none' : `url(#${gradientId})`}
+              dot={false}
+              activeDot={{ r: 5, stroke: '#fff', strokeWidth: 2, fill: isPM25 ? '#334155' : color }}
+              connectNulls={false}
+              isAnimationActive={false}
+            />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="mt-1 text-center text-xs text-muted-foreground">
+        {shown.range === '24h' ? 'Hourly' : 'Daily'} averages{unit ? `, ${unit}` : ''}
+      </p>
     </div>
   );
 };

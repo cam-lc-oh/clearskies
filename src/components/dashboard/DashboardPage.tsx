@@ -4,6 +4,7 @@ import {
   Thermometer,
   CloudRain,
   AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import { formatPM25, calculateAQI, getAQICategory } from '@/utils/aqiUtils';
 import { API } from '@/config/api';
@@ -88,6 +89,7 @@ useEffect(() => {
   }, [location]);
 
   const [timeRange, setTimeRange] = useState<'24h' | '7d' | '30d'>('24h');
+  const [chartLoading, setChartLoading] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
   const [realSensors, setRealSensors] = useState<any[]>([]);
@@ -221,9 +223,12 @@ useEffect(() => {
                 <h3 className="text-lg font-medium">Air Quality Trend</h3>
                 <Tabs defaultValue="24h" value={timeRange} onValueChange={(v) => setTimeRange(v as any)}>
                   <TabsList className="w-fit">
-                    <TabsTrigger value="24h" className="text-xs">24h</TabsTrigger>
-                    <TabsTrigger value="7d" className="text-xs">7 Days</TabsTrigger>
-                    <TabsTrigger value="30d" className="text-xs">30 Days</TabsTrigger>
+                    {([['24h', '24h'], ['7d', '7 Days'], ['30d', '30 Days']] as const).map(([value, label]) => (
+                      <TabsTrigger key={value} value={value} className="text-xs gap-1.5">
+                        {label}
+                        {chartLoading && timeRange === value && <Loader2 className="h-3 w-3 animate-spin" />}
+                      </TabsTrigger>
+                    ))}
                   </TabsList>
                 </Tabs>
               </div>
@@ -278,6 +283,7 @@ useEffect(() => {
                 selectedMetric={selectedMetric}
                 height={350}
                 onDataLoaded={() => setLastUpdated(new Date())}
+                onLoadingChange={setChartLoading}
               />
 
               <div className="flex justify-end mt-2">

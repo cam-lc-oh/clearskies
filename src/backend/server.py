@@ -179,6 +179,7 @@ class DataCache:
         self._store[key] = (data, time_module.time())
 
 cache = DataCache()
+HIST_INFLIGHT: Dict[str, "asyncio.Task"] = {}
 
 # ----------------------------------------
 # AQI Utility Functions (from aqiUtils.ts)
@@ -1202,13 +1203,20 @@ async def get_historical(
         return _history_from_store(sensor_id, time_range)
 
     cache_key = f"historical:{sensor_id}:{backend_field}:{time_range}"
-    cached = cache.get(cache_key, max_age=600)
+    cached = cache.get(cache_key)
     if cached is not None:
         if not cache.is_fresh(cache_key, max_age=600):
             asyncio.create_task(_refresh_historical_cache(cache_key, sensor_id, backend_field, time_range))
         return cached
 
-    result = await generate_historical_data(sensor_id, backend_field, time_range)
+    # Requests for the same uncached chart share one SimpleAQ fetch (the
+    # dashboard prefetches 7d/30d, so a click often lands mid-fetch).
+    task = HIST_INFLIGHT.get(cache_key)
+    if task is None:
+        task = asyncio.create_task(generate_historical_data(sensor_id, backend_field, time_range))
+        HIST_INFLIGHT[cache_key] = task
+        task.add_done_callback(lambda _t: HIST_INFLIGHT.pop(cache_key, None))
+    result = await asyncio.shield(task)
     cache.set(cache_key, result)
     return result
 
