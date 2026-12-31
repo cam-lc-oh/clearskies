@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from typing import List, Dict, Optional, Any
 from collections import defaultdict
 import uvicorn
+from contextlib import asynccontextmanager
 
 from tenacity import (
     retry,
@@ -872,7 +873,20 @@ async def refresh_data():
 # FastAPI App Setup
 # ----------------------------------------
 
-app = FastAPI()
+scheduler = AsyncIOScheduler()
+scheduler.add_job(refresh_data, 'interval', minutes=10)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Load initial data and start the scheduler on server startup."""
+    await refresh_data()
+    scheduler.start()
+    yield
+    scheduler.shutdown(wait=False)
+
+
+app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -882,16 +896,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
-
-scheduler = AsyncIOScheduler()
-scheduler.add_job(refresh_data, 'interval', minutes=10)
-
-
-@app.on_event("startup")
-async def startup_event():
-    """Load initial data and start the scheduler on server startup."""
-    await refresh_data()
-    scheduler.start()
 
 
 @app.get("/health")

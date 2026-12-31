@@ -8,7 +8,6 @@ import AirQualityTips from '@/components/AirQualityTips';
 import { Button } from '@/components/ui/button';
 import { Link } from 'react-router-dom';
 import { ArrowRight, BarChart2, Users, Globe, Bell } from 'lucide-react';
-import EmailSubscription from '@/components/dashboard/EmailSubscription';
 import Footer from '@/components/Footer'
 import ScrollReveal from '@/components/ScrollReveal';
 import StreakCounter from '@/components/StreakCounter';
@@ -22,7 +21,7 @@ const Index = () => {
       <main>
         <div id = "email"></div>
         <HeroSection />
-        {/* Email alerts hidden until Firebase + Pipedream are configured. To re-enable, uncomment the line below. */}
+        {/* Email alerts are off until Firebase + Pipedream are configured. To re-enable: import EmailSubscription from '@/components/dashboard/EmailSubscription' and render it here. */}
         {/* <EmailSubscription /> */}
 
         {/* Best Time section */}
