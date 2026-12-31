@@ -380,7 +380,7 @@ const AQMap = () => {
                 },
               }}
             >
-              <Popup maxWidth={220} minWidth={180} autoPan keepInView>
+              <Popup maxWidth={220} minWidth={180} autoPan keepInView autoPanPaddingTopLeft={[12, 64]} autoPanPaddingBottomRight={[12, 12]}>
                 <div className="p-0.5 w-[180px]">
                   <div className="font-semibold text-sm leading-tight mb-1.5">
                     {(sensor as any).nickname || sensor.name}
@@ -482,7 +482,7 @@ const AQMap = () => {
       </MapContainer>
 
       {/* Region filter chips (top-left) */}
-      <div className="absolute top-4 left-14 z-[1000] inline-flex items-center gap-1 bg-card/95 backdrop-blur-sm rounded-full shadow-md p-1 text-[11px] font-medium">
+      <div className="absolute top-4 left-14 z-[1000] inline-flex items-center gap-1 bg-card/95 backdrop-blur-sm rounded-full shadow-md p-1 text-xs font-medium">
         {(['all', 'A', 'B', 'C'] as const).map((r) => {
           const selected = regionFilter === r;
           const chipColor = r === 'all' ? undefined : REGION_COLORS[r];
@@ -490,7 +490,7 @@ const AQMap = () => {
             <button
               key={r}
               onClick={() => setRegionFilter(r)}
-              className={`px-2.5 py-1 rounded-full transition-all inline-flex items-center gap-1 ${
+              className={`px-2.5 py-1 [@media(pointer:coarse)]:py-2 rounded-full transition-all inline-flex items-center gap-1 ${
                 selected ? 'bg-primary text-primary-foreground' : 'text-foreground/70 hover:bg-muted'
               }`}
               style={!selected && chipColor ? { color: chipColor } : undefined}
@@ -510,8 +510,15 @@ const AQMap = () => {
       {/* Layer controls */}
       <div className="absolute bottom-4 left-4 z-[1000] flex flex-col gap-1.5">
         <button
+          onClick={() => setMapStyle(mapStyle === 'light' ? 'dark' : mapStyle === 'dark' ? 'satellite' : 'light')}
+          className="px-3 py-2.5 rounded-lg text-xs font-medium shadow-md bg-card text-foreground [@media(min-width:500px)]:hidden"
+          aria-label="Change map style"
+        >
+          {mapStyle.charAt(0).toUpperCase() + mapStyle.slice(1)}
+        </button>
+        <button
           onClick={() => setShowMarkers(!showMarkers)}
-          className={`px-3 py-1.5 rounded-lg text-xs font-medium shadow-md transition-all ${
+          className={`px-3 py-1.5 [@media(pointer:coarse)]:py-2.5 rounded-lg text-xs font-medium shadow-md transition-all hidden [@media(min-width:500px)]:block ${
             showMarkers ? 'bg-primary text-primary-foreground' : 'bg-card text-foreground hover:bg-muted'
           }`}
         >
@@ -522,7 +529,7 @@ const AQMap = () => {
             <button
               key={style}
               onClick={() => setMapStyle(style)}
-              className={`block w-full px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`block w-full px-3 py-1.5 [@media(pointer:coarse)]:py-2.5 text-xs font-medium transition-colors ${
                 mapStyle === style ? 'bg-primary/15 text-primary' : 'text-foreground/80 hover:bg-muted'
               }`}
             >

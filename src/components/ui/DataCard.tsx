@@ -61,7 +61,7 @@ const DataCard: React.FC<DataCardProps> = ({
           </div>
           
           {description && (
-            <p className="text-xs text-muted-foreground mt-1 line-clamp-1">{description}</p>
+            <p className="text-xs text-muted-foreground mt-1">{description}</p>
           )}
         </div>
         

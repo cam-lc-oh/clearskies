@@ -10,10 +10,26 @@
     <link rel="icon" href="/favicon.ico" />
     <link rel="preconnect" href="https://clearskies-backend.onrender.com" crossorigin />
     <link rel="preconnect" href="https://tile.openstreetmap.org" />
+    <script>
+      // Apply the saved theme before first paint (no white flash for dark mode or the embed).
+      try {
+        if (localStorage.getItem('theme') === 'dark' || location.pathname.indexOf('/embed') === 0)
+          document.documentElement.classList.add('dark');
+      } catch (e) {}
+    </script>
+    <style>
+      /* Shown until the app's code arrives (several seconds on slow phones). */
+      #boot { min-height: 100vh; display: flex; align-items: center; justify-content: center; gap: 10px;
+        background: #fff; color: #5f7a14; font: 600 18px system-ui, -apple-system, Segoe UI, sans-serif; }
+      .dark #boot { background: #0d0d0d; color: #a3c94a; }
+      #boot i { width: 18px; height: 18px; border-radius: 50%; background: currentColor; animation: boot 1.2s ease-in-out infinite; }
+      @keyframes boot { 50% { opacity: .35; } }
+      @media (prefers-reduced-motion: reduce) { #boot i { animation: none; } }
+    </style>
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="boot"><i></i>ClearSkies AQ</div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

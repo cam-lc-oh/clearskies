@@ -75,7 +75,7 @@ const BreathabilityGauge = ({ score, label, description }: BreathabilityGaugePro
           <span className="text-5xl font-bold" style={{ color }}>
             {Math.round(animatedScore)}
           </span>
-          <span className="text-sm font-medium text-muted-foreground mt-1">{label}</span>
+          <span className="text-sm font-medium text-muted-foreground mt-1">{label} breathability</span>
         </div>
       </div>
       <p className="text-sm text-muted-foreground text-center mt-2 max-w-[200px]">{description}</p>

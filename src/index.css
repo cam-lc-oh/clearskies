@@ -61,7 +61,7 @@
     --popover-foreground: 0 0% 98%;
 
     --primary: 78 68% 42%;              /* slightly brighter olive for dark */
-    --primary-foreground: 0 0% 98%;
+    --primary-foreground: 80 30% 8%;    /* dark text: white on this olive is 2.3:1 */
 
     --secondary: 0 0% 14%;
     --secondary-foreground: 0 0% 98%;
@@ -208,3 +208,51 @@ button:active {
     background-position: 200% 0;
   }
 }
+
+/* Device-test fixes */
+
+/* The body's Inter stylistic sets turned Arial map text into the wrong
+   case on Windows Chrome. */
+.leaflet-container {
+  font-family: inherit;
+  font-feature-settings: normal;
+}
+
+@media (pointer: coarse) {
+  .leaflet-touch .leaflet-bar a {
+    width: 40px;
+    height: 40px;
+    line-height: 40px;
+  }
+}
+
+.dark .leaflet-bar a,
+.dark .leaflet-bar a:hover {
+  background-color: hsl(var(--card));
+  color: hsl(var(--foreground));
+  border-bottom-color: hsl(var(--border));
+}
+.dark .leaflet-bar {
+  border-color: hsl(var(--border));
+}
+.dark .leaflet-control-attribution {
+  background: hsl(var(--card) / 0.8) !important;
+  color: hsl(var(--muted-foreground));
+}
+.dark .leaflet-control-attribution a {
+  color: hsl(var(--primary));
+}
+
+/* AQI colors are made for fills; as text they need deeper shades. */
+.text-aqi-good { color: #15803d; }
+.text-aqi-moderate { color: #a16207; }
+.text-aqi-sensitive { color: #c2410c; }
+.text-aqi-unhealthy { color: #b91c1c; }
+.text-aqi-veryUnhealthy { color: #7e22ce; }
+.text-aqi-hazardous { color: #991b1b; }
+.dark .text-aqi-good { color: #4ade80; }
+.dark .text-aqi-moderate { color: #facc15; }
+.dark .text-aqi-sensitive { color: #fb923c; }
+.dark .text-aqi-unhealthy { color: #f87171; }
+.dark .text-aqi-veryUnhealthy { color: #d8b4fe; }
+.dark .text-aqi-hazardous { color: #fca5a5; }

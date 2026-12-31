@@ -6,7 +6,7 @@ import {
   AlertCircle,
   Loader2,
 } from 'lucide-react';
-import { formatPM25, calculateAQI, getAQICategory } from '@/utils/aqiUtils';
+import { formatPM25, calculateAQI, getAQICategory, readableOn } from '@/utils/aqiUtils';
 import { API } from '@/config/api';
 import { apiGet } from '@/lib/queryClient';
 import AQIChart from './AQIChart';
@@ -188,13 +188,13 @@ useEffect(() => {
             title="Current Average PM2.5"
             value={`${formatPM25(stats.averagePM25)} µg/m³`}
             icon={<Wind className="h-5 w-5 text-primary" />}
-            description="Mean value across all stations"
+            description="Across all stations"
           />
           <DataCard
             title="Maximum PM2.5"
             value={`${formatPM25(stats.maxPM25)} µg/m³`}
             icon={<AlertCircle className="h-5 w-5 text-primary" />}
-            description="Highest reading in the network"
+            description="Highest station"
           />
           <DataCard
             title="Average Temperature"
@@ -203,7 +203,7 @@ useEffect(() => {
               return vals.length ? `${(vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)} °C` : '—';
             })()}
             icon={<Thermometer className="h-5 w-5 text-primary" />}
-            description="Mean temperature across stations"
+            description="Across all stations"
           />
           <DataCard
             title="Average Humidity"
@@ -212,7 +212,7 @@ useEffect(() => {
               return vals.length ? `${Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)}%` : '—';
             })()}
             icon={<CloudRain className="h-5 w-5 text-primary" />}
-            description="Mean humidity across stations"
+            description="Across all stations"
           />
         </div>
 
@@ -320,8 +320,8 @@ useEffect(() => {
                 {highestSensors.map((sensor, index) => (
                   <div key={index} className="flex items-center">
                     <div
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-white font-medium text-sm flex-shrink-0"
-                      style={{ backgroundColor: sensor.color }}
+                      className="w-8 h-8 rounded-full flex items-center justify-center font-medium text-sm flex-shrink-0"
+                      style={{ backgroundColor: sensor.color, color: readableOn(sensor.color) }}
                     >
                       {index + 1}
                     </div>

@@ -115,13 +115,13 @@ const BestTimeTimeline = () => {
               style={{ backgroundColor: h.color, opacity: 0.75 }}
             />
             {/* Tooltip */}
-            <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 px-2.5 py-1.5 rounded-lg bg-gray-900 dark:bg-gray-700 text-white text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 shadow-lg">
+            <div className={`absolute bottom-full ${i < 3 ? 'left-0' : i > hours.length - 4 ? 'right-0' : 'left-1/2 -translate-x-1/2'} mb-1 px-2.5 py-1.5 rounded-lg bg-gray-900 dark:bg-gray-700 text-white text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 shadow-lg`}>
               <span className="font-medium">{h.label}</span>: {h.pm25.toFixed(1)} µg/m³
               <span className="ml-1 opacity-75">({h.quality})</span>
             </div>
             {/* Show label every 3 hours */}
             {(h.hour % 3 === 0) ? (
-              <div className="text-[9px] text-muted-foreground text-center mt-1.5 leading-none">
+              <div className="text-[11px] text-muted-foreground text-center mt-1.5 leading-none whitespace-nowrap">
                 {h.hour === 0 ? '12a' : h.hour === 12 ? '12p' : h.hour < 12 ? `${h.hour}a` : `${h.hour - 12}p`}
               </div>
             ) : (

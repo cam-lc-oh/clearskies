@@ -100,7 +100,7 @@ const HeatmapCalendar = ({ sensorId }: { sensorId?: string }) => {
       </div>
 
       {/* Legend */}
-      <div className="flex gap-3 mt-3 text-xs text-muted-foreground">
+      <div className="flex flex-wrap gap-x-3 gap-y-1 mt-3 text-xs text-muted-foreground">
         <div className="flex items-center gap-1"><div className="w-3 h-3 rounded bg-[#4ade80]" /> Good</div>
         <div className="flex items-center gap-1"><div className="w-3 h-3 rounded bg-[#facc15]" /> Moderate</div>
         <div className="flex items-center gap-1"><div className="w-3 h-3 rounded bg-[#fb923c]" /> USG</div>

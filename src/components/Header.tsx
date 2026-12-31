@@ -66,7 +66,7 @@ const Header = () => {
   return (
     <header
       className={cn(
-        'fixed top-0 left-0 right-0 z-50 transition-all duration-300 ease-in-out px-6 md:px-8 py-3',
+        'fixed top-0 left-0 right-0 z-50 transition-all duration-300 ease-in-out px-4 sm:px-6 md:px-8 py-3',
         {
           'bg-background/90 backdrop-blur-lg shadow-sm border-b border-border': isScrolled,
           'bg-transparent': !isScrolled,
@@ -83,7 +83,7 @@ const Header = () => {
       <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center text-primary">
         <div className="w-5 h-5 rounded-full bg-primary animate-pulse-slow"></div>
       </div>
-      <span className="font-medium text-lg tracking-tight leading-none">ClearSkies AQ</span>
+      <span className="font-medium text-base min-[360px]:text-lg tracking-tight leading-none whitespace-nowrap">ClearSkies AQ</span>
     </Link>
 
     {/* SimpleAQ badge */}
@@ -91,7 +91,7 @@ const Header = () => {
       href="https://www.simpleaq.org/" 
       target="_blank" 
       rel="noopener noreferrer" 
-      className="flex items-center bg-[#f1f5f9] dark:bg-gray-700 px-2 py-0.5 rounded-md text-xs font-medium leading-none text-[#859973] dark:text-gray-300"
+      className="hidden min-[360px]:flex items-center bg-[#f1f5f9] dark:bg-gray-700 px-2 py-0.5 rounded-md text-xs font-medium leading-none text-[#4f5d43] dark:text-gray-300"
     >
       <span className="leading-none">Powered by SimpleAQ</span>
       <img 
@@ -112,7 +112,7 @@ const Header = () => {
 
 
         {/* Desktop Navigation */}
-        <nav className="hidden md:flex items-center space-x-1">
+        <nav className="hidden lg:flex items-center space-x-1">
           {navItems.map((item) => (
             <Link
               key={item.path}
@@ -131,19 +131,19 @@ const Header = () => {
         </nav>
 
         {/* Action Buttons */}
-        <div className="hidden md:flex items-center space-x-2">
+        <div className="hidden lg:flex items-center space-x-2">
           <Button variant="ghost" size="icon" onClick={toggleDarkMode} className="rounded-full">
             {isDarkMode ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
           </Button>
         </div>
 
         {/* Mobile Navigation Button */}
-        <div className="flex md:hidden items-center space-x-2">
+        <div className="flex lg:hidden items-center space-x-1 flex-none">
           <Button variant="ghost" size="icon" onClick={toggleDarkMode} className="rounded-full">
             {isDarkMode ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
           </Button>
           <button
-            className="rounded-lg p-2 text-foreground hover:bg-secondary"
+            className="rounded-lg h-11 w-11 flex items-center justify-center text-foreground hover:bg-secondary"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             aria-label="Toggle menu"
           >
@@ -158,7 +158,7 @@ const Header = () => {
 
       {/* Mobile Navigation Menu */}
       {mobileMenuOpen && (
-        <div className="absolute top-full left-0 right-0 bg-background/95 backdrop-blur-lg border-b border-border shadow-lg animate-slide-down md:hidden">
+        <div className="absolute top-full left-0 right-0 bg-background/95 backdrop-blur-lg border-b border-border shadow-lg animate-slide-down lg:hidden">
           <nav className="max-w-7xl mx-auto py-3 px-6">
             <div className="flex flex-col space-y-1">
               {navItems.map((item) => (
