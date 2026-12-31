@@ -25,6 +25,10 @@ export interface Sensor {
   nickname?: string;
   /** Additional pollutant signals that SimpleAQ reports. */
   pm1?: number | null;
+  /** Most recent single PM2.5 reading. pm25 itself is the 12-hour NowCast. */
+  pm25Latest?: number | null;
+  aqiMethod?: 'nowcast' | 'instant' | null;
+  trend?: 'rising' | 'falling' | 'steady' | null;
   vocIndex?: number | null;
   noxIndex?: number | null;
 }

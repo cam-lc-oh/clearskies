@@ -62,25 +62,17 @@ const AQSummary = () => {
   const healthRecommendation = getHealthRecommendations(avgAQICategory.category);
 
 
-  let current = null;
-let threeHoursAgo = null;
-let changePercent: string | number = '0.0';
-let isImproving = false;
+  // Network-wide hourly PM2.5 averages, oldest first (from /api/hourly).
+  const pm25Values = hourlyData
+    .map((entry: any) => entry["pm2.5"])
+    .filter((v: any) => typeof v === "number");
 
-const pm25Values = hourlyData
-  .map((entry: any) => entry["pm2.5"])
-  .filter((v: any) => typeof v === "number");
-
-if (pm25Values.length >= 4) {
-  current = pm25Values[pm25Values.length - 1];
-  threeHoursAgo = pm25Values[pm25Values.length - 4];
-
-  if (threeHoursAgo !== 0) {
-    const percent = ((current - threeHoursAgo) / threeHoursAgo) * 100;
-    changePercent = percent.toFixed(1);
-    isImproving = percent < 0;
+  let change: number | null = null;
+  if (pm25Values.length >= 4) {
+    change = pm25Values[pm25Values.length - 1] - pm25Values[pm25Values.length - 4];
   }
-}
+  const isFlat = change === null || Math.abs(change) < 0.1;
+  const isImproving = change !== null && change < 0;
 
 
 
@@ -121,15 +113,19 @@ if (pm25Values.length >= 4) {
                   <span
                     className={cn(
                       "flex items-center",
-                      parseFloat(String(changePercent)) === 0 ? "text-muted-foreground" :
+                      isFlat ? "text-muted-foreground" :
                       isImproving ? "text-aqi-good" : "text-aqi-unhealthy"
                     )}
                   >
-                    {parseFloat(String(changePercent)) === 0 ? null :
+                    {isFlat ? null :
                       isImproving ? <ArrowDown className="h-4 w-4 mr-1" /> :
                       <ArrowUp className="h-4 w-4 mr-1" />
                     }
-                    {changePercent}% in the last 3 hours
+                    {change === null
+                      ? 'Not enough data for a 3-hour trend yet'
+                      : isFlat
+                        ? 'No change in the last 3 hours'
+                        : `${change > 0 ? '+' : ''}${change.toFixed(1)} µg/m³ vs. 3 hours ago`}
                   </span>
                 </div>
               </div>

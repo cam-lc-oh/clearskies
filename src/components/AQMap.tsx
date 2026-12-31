@@ -41,8 +41,12 @@ const createColoredIcon = (aqiColor: string, regionColor?: string) => {
   });
 };
 
-const getRandomOffset = (range: number): number => {
-  return (Math.random() * 2 - 1) * range;
+// Small fixed nudge per sensor so co-located monitors don't sit exactly on
+// top of each other. Derived from the id, so it's the same every render.
+const stableOffset = (id: string, salt: number, range: number): number => {
+  let h = salt;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+  return ((h % 1000) / 1000) * range;
 };
 
 const FitBounds = ({ sensors }: { sensors: any[] }) => {
@@ -52,8 +56,8 @@ const FitBounds = ({ sensors }: { sensors: any[] }) => {
     if (sensors.length > 0) {
       const bounds = L.latLngBounds(
         sensors.map((sensor) => [
-          sensor.location.lat + getRandomOffset(0.0005),
-          sensor.location.lng + getRandomOffset(0.0005),
+          sensor.location.lat + stableOffset(sensor.id, 1, 0.0005),
+          sensor.location.lng + stableOffset(sensor.id, 2, 0.0005),
         ])
       );
       if (bounds.isValid()) {
@@ -162,8 +166,8 @@ const RecenterButton = ({ sensors }: { sensors: any[] }) => {
     if (sensors.length > 0) {
       const bounds = L.latLngBounds(
         sensors.map(sensor => [
-          sensor.location.lat + getRandomOffset(0.0005),
-          sensor.location.lng + getRandomOffset(0.0005)
+          sensor.location.lat + stableOffset(sensor.id, 1, 0.0005),
+          sensor.location.lng + stableOffset(sensor.id, 2, 0.0005)
         ])
       );
       if (bounds.isValid()) {
@@ -333,8 +337,8 @@ const AQMap = () => {
 
         {showMarkers && visibleSensors.map((sensor) => {
           const position: [number, number] = [
-            sensor.location.lat + getRandomOffset(0.0005),
-            sensor.location.lng + getRandomOffset(0.0005)
+            sensor.location.lat + stableOffset(sensor.id, 1, 0.0005),
+            sensor.location.lng + stableOffset(sensor.id, 2, 0.0005)
           ];
 
           return (
@@ -384,6 +388,14 @@ const AQMap = () => {
                     >
                       {sensor.aqiCategory?.category || 'N/A'}
                     </span>
+                    {sensor.trend && sensor.trend !== 'steady' && (
+                      <span
+                        className="text-[10px] font-semibold text-gray-600"
+                        title="Change over the last 30 minutes"
+                      >
+                        {sensor.trend === 'rising' ? '↑ rising' : '↓ falling'}
+                      </span>
+                    )}
                     {(sensor as any).region && (
                       <span
                         className="text-[10px] inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full font-semibold"

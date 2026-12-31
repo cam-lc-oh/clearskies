@@ -135,6 +135,15 @@ const entries: Entry[] = [
           <li><span className="font-semibold" style={{ color: '#c084fc' }}>Very Unhealthy</span> (201 – 300): 125.5 – 225.4</li>
           <li><span className="font-semibold" style={{ color: '#7f1d1d' }}>Hazardous</span> (301 – 500): above 225.5</li>
         </ul>
+        <p>
+          The AQI on the map uses EPA&rsquo;s <strong>NowCast</strong>, the same
+          method AirNow uses for real-time readings. It weights the last 12
+          hours, leaning on the most recent ones when the air is changing fast.
+          That&rsquo;s why a sensor&rsquo;s AQI can differ from its very latest
+          reading: one brief spike won&rsquo;t flip a sensor to
+          &ldquo;Unhealthy,&rdquo; but sustained pollution will show up within
+          an hour or two.
+        </p>
       </>
     ),
   },

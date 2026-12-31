@@ -6,7 +6,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import axios from 'axios';
-import { formatPM25 } from '@/utils/aqiUtils';
+import { formatPM25, calculateAQI, getAQICategory } from '@/utils/aqiUtils';
 import { API } from '@/config/api';
 import AQIChart from './AQIChart';
 import DataTable from './DataTable';
@@ -152,9 +152,10 @@ useEffect(() => {
     minPM25: Math.min(...realSensors.map(s => s.pm25)),
   };
 
-  const avgAQI = Math.round(realSensors.reduce((sum: number, s: any) => sum + (s.aqi || 0), 0) / realSensors.length);
-  const avgCategory = stats.averagePM25 <= 12 ? 'Good' : stats.averagePM25 <= 35.4 ? 'Moderate' : stats.averagePM25 <= 55.4 ? 'Unhealthy for Sensitive' : 'Unhealthy';
-  const avgColor = stats.averagePM25 <= 12 ? '#4ade80' : stats.averagePM25 <= 35.4 ? '#facc15' : stats.averagePM25 <= 55.4 ? '#fb923c' : '#f87171';
+  // AQI of the network's average PM2.5. Averaging per-sensor AQIs is not
+  // the same thing: the AQI scale has a different slope in each category.
+  const avgAQI = calculateAQI(stats.averagePM25);
+  const { category: avgCategory, color: avgColor } = getAQICategory(stats.averagePM25);
 
   const highestSensors = [...realSensors]
     .sort((a, b) => b.pm25 - a.pm25)

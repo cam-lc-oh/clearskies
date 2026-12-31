@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import axios from 'axios';
 import { API } from '@/config/api';
+import { getAQICategory } from '@/utils/aqiUtils';
 import { Calendar } from 'lucide-react';
 
 interface DayData {
@@ -13,11 +14,8 @@ interface DayData {
 
 const getAQIColor = (pm25: number | null): { color: string; label: string } => {
   if (pm25 === null) return { color: '#e5e7eb', label: 'No data' };
-  if (pm25 <= 12) return { color: '#4ade80', label: 'Good' };
-  if (pm25 <= 35.4) return { color: '#facc15', label: 'Moderate' };
-  if (pm25 <= 55.4) return { color: '#fb923c', label: 'USG' };
-  if (pm25 <= 150.4) return { color: '#f87171', label: 'Unhealthy' };
-  return { color: '#ef4444', label: 'Hazardous' };
+  const { category, color } = getAQICategory(pm25);
+  return { color, label: category === 'Unhealthy for Sensitive Groups' ? 'USG' : category };
 };
 
 const HeatmapCalendar = ({ sensorId }: { sensorId?: string }) => {
@@ -35,7 +33,7 @@ const HeatmapCalendar = ({ sensorId }: { sensorId?: string }) => {
         const dayData: DayData[] = res.data.map((entry: any) => {
           const pm25 = entry['pm2.5'] ?? entry.pm25 ?? null;
           const { color, label } = getAQIColor(pm25);
-          const date = new Date(entry.timestamp + 'Z');
+          const date = new Date(entry.timestamp);
           return {
             date: date.toLocaleDateString([], { month: 'short', day: 'numeric' }),
             pm25,

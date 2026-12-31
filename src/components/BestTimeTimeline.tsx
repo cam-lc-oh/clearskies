@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import axios from 'axios';
 import { API } from '@/config/api';
+import { AQI_BREAKPOINTS } from '@/utils/aqiUtils';
 import { Clock, Sun } from 'lucide-react';
 
 interface HourData {
@@ -12,11 +13,17 @@ interface HourData {
   quality: string;
 }
 
+const HOUR_QUALITY = ['Great', 'OK', 'Caution'];
+
+// Good / Moderate / Unhealthy-for-Sensitive map to Great / OK / Caution;
+// anything above that is Avoid. Thresholds come from the 2024 EPA table.
 const getHourColor = (pm25: number): { color: string; quality: string } => {
-  if (pm25 <= 12) return { color: '#4ade80', quality: 'Great' };
-  if (pm25 <= 35.4) return { color: '#facc15', quality: 'OK' };
-  if (pm25 <= 55.4) return { color: '#fb923c', quality: 'Caution' };
-  return { color: '#f87171', quality: 'Avoid' };
+  for (let i = 0; i < HOUR_QUALITY.length; i++) {
+    if (pm25 <= AQI_BREAKPOINTS[i].max) {
+      return { color: AQI_BREAKPOINTS[i].color, quality: HOUR_QUALITY[i] };
+    }
+  }
+  return { color: AQI_BREAKPOINTS[3].color, quality: 'Avoid' };
 };
 
 const BestTimeTimeline = () => {

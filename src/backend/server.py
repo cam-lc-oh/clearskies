@@ -12,6 +12,7 @@ from typing import List, Dict, Optional, Any
 from collections import defaultdict
 import uvicorn
 from contextlib import asynccontextmanager
+from zoneinfo import ZoneInfo
 
 from tenacity import (
     retry,
@@ -31,7 +32,6 @@ from fastapi.responses import StreamingResponse
 from fastapi.middleware.gzip import GZipMiddleware
 load_dotenv()
 
-todaysPoints = {"count": 0, "date": date.today()} #Gloval Variable
 
 # ----------------------------------------
 # Firebase Integration for Real Time Notifications (optional)
@@ -244,6 +244,35 @@ def utc_now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+# Licking County, Ohio. Daily charts and streaks group readings by local
+# calendar day, not UTC (a UTC "day" here runs 7 PM to 7 PM).
+LOCAL_TZ = ZoneInfo("America/New_York")
+
+NOWCAST_HOURS = 12
+
+
+def nowcast(hourly: List[Optional[float]]) -> Optional[float]:
+    """EPA NowCast for PM2.5. hourly[0] is the most recent hour's average,
+    hourly[i] the average i hours before it; None marks a missing hour.
+
+    Method from EPA's Technical Assistance Document for the Reporting of Daily
+    Air Quality (AQI) and the EPA NowCast fact sheet:
+      weight w* = 1 - (max - min) / max over the 12 hours, floored at 0.5
+      NowCast = sum(w^i * c_i) / sum(w^i) over the hours that have data
+      requires at least 2 of the 3 most recent hours.
+    """
+    if sum(v is not None for v in hourly[:3]) < 2:
+        return None
+    present = [v for v in hourly if v is not None]
+    c_max, c_min = max(present), min(present)
+    if c_max <= 0:
+        return 0.0
+    w = max(1 - (c_max - c_min) / c_max, 0.5)
+    num = sum(w ** i * c for i, c in enumerate(hourly) if c is not None)
+    den = sum(w ** i for i, c in enumerate(hourly) if c is not None)
+    return num / den
+
+
 INVERSE_DATA_VAL_DICT = {v: k for k, v in DATA_VAL_DICT.items()}
 for _canonical, _legacy in LEGACY_FIELD_NAMES.items():
     for _name in _legacy:
@@ -371,6 +400,11 @@ class Sensor(BaseModel):
     pm1: Optional[float] = None
     vocIndex: Optional[float] = None
     noxIndex: Optional[float] = None
+    # pm25 above is the NowCast concentration the AQI is computed from (EPA's
+    # real-time method). pm25Latest is the single most recent raw reading.
+    pm25Latest: Optional[float] = None
+    aqiMethod: Optional[str] = None  # "nowcast", or "instant" without enough history
+    trend: Optional[str] = None      # "rising" | "falling" | "steady", last ~30 min
 
 
 class HistoricalDataPoint(BaseModel):
@@ -396,7 +430,8 @@ DATA = {
     "sensors": [],
     "historical": {},
     "hourly": [],
-    "statistics": {}
+    "statistics": {},
+    "readings_12h": 0,
 }
 
 
@@ -455,11 +490,11 @@ async def _fetch_sensor_field_async(
     return (sensor_id, field, graph_data, graph_times)
 
 
-async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
+async def generate_sensors_async(sensor_json: dict):
     """Fetch all sensor fields in parallel using httpx.AsyncClient and asyncio.gather."""
     sensors = []
     if not sensor_json:
-        return sensors
+        return sensors, [], 0
 
     # Filter the bbox result down to the sensors CAM-LC curates in the sheet.
     # Matching: the simpleaq dict key is an internal cuid (like 'cm9ufuy...'),
@@ -481,13 +516,15 @@ async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
         "pm1.0_ug_m3", "voc_index", "nox_index",
     ]
     timestamp_str = simpleaq_now()
-    range_hours = 1
+    now_utc = utc_now_naive()
 
-    # Build all fetch tasks for all sensors and all fields
+    # Build all fetch tasks for all sensors and all fields. PM2.5 needs the
+    # last 12 hours for NowCast; the other fields only need the latest value.
     tasks = []
     async with httpx.AsyncClient() as client:
         for sensor_id, sensor_data in sensor_json.items():
             for f in fields:
+                range_hours = NOWCAST_HOURS if f == "pm2.5_ug_m3" else 1
                 tasks.append(
                     _fetch_sensor_field_async(client, sensor_id, f, range_hours, timestamp_str)
                 )
@@ -509,6 +546,54 @@ async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
             return datetime.fromisoformat(str(ts).rstrip("Z")).replace(tzinfo=None)
         except Exception:
             return None
+
+    def _readings(sensor_fields: dict, api_field: str):
+        """All (timestamp, value) pairs for a field, legacy names included."""
+        out = []
+        for f in field_variants(api_field):
+            values, times = sensor_fields.get(f, ([], []))
+            for v, t in zip(values, times):
+                ts = _parse_ts(t)
+                if ts is None:
+                    continue
+                try:
+                    out.append((ts, float(v)))
+                except (TypeError, ValueError):
+                    continue
+        return out
+
+    def _rolling_hourly(readings) -> List[Optional[float]]:
+        """Average readings into 60-minute windows ending now: index 0 is the
+        last 60 minutes, index 1 the hour before, and so on. Rolling windows
+        (rather than clock hours) keep the newest hour from being a nearly
+        empty partial bucket right after the top of the hour."""
+        buckets: List[List[float]] = [[] for _ in range(NOWCAST_HOURS)]
+        for ts, v in readings:
+            age_h = (now_utc - ts).total_seconds() / 3600
+            if 0 <= age_h < NOWCAST_HOURS:
+                buckets[int(age_h)].append(v)
+        return [sum(b) / len(b) if b else None for b in buckets]
+
+    def _trend(readings) -> Optional[str]:
+        """Compare the last 10 minutes with the 10 minutes ending 30 minutes
+        ago. Only calls it rising/falling past both a 10% and a 1 ug/m3
+        change, so normal sensor jitter reads as steady."""
+        def window(lo_min, hi_min):
+            vals = [v for ts, v in readings
+                    if lo_min <= (now_utc - ts).total_seconds() / 60 < hi_min]
+            return sum(vals) / len(vals) if vals else None
+        recent, earlier = window(0, 10), window(30, 40)
+        if recent is None or earlier is None:
+            return None
+        threshold = max(1.0, 0.1 * earlier)
+        if recent - earlier > threshold:
+            return "rising"
+        if earlier - recent > threshold:
+            return "falling"
+        return "steady"
+
+    network_hours: List[List[float]] = [[] for _ in range(NOWCAST_HOURS)]
+    readings_12h = 0
 
     # Build Sensor objects from the fetched data
     for sensor_id, sensor_data in sensor_json.items():
@@ -537,13 +622,27 @@ async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
                         break
                 return best_val, best_ts
 
-            # pm2.5: graph data first, then the bbox query's latest value
-            pm25, pm25_ts = _latest("pm2.5_ug_m3")
-            if pm25 is None:
+            # pm2.5: NowCast over the last 12 hours (EPA's real-time method).
+            # Falls back to the latest single reading when there isn't
+            # enough recent history for NowCast.
+            pm25_latest, pm25_ts = _latest("pm2.5_ug_m3")
+            if pm25_latest is None:
                 try:
-                    pm25 = float(value) if value is not None else 0.0
+                    pm25_latest = float(value) if value is not None else None
                 except (TypeError, ValueError):
-                    pm25 = 0.0
+                    pm25_latest = None
+            pm25_readings = _readings(field_data, "pm2.5_ug_m3")
+            readings_12h += len(pm25_readings)
+            hourly_pm25 = _rolling_hourly(pm25_readings)
+            for i, h in enumerate(hourly_pm25):
+                if h is not None:
+                    network_hours[i].append(h)
+            nc = nowcast(hourly_pm25)
+            if nc is not None:
+                pm25, aqi_method = nc, "nowcast"
+            else:
+                pm25 = pm25_latest if pm25_latest is not None else 0.0
+                aqi_method = "instant"
 
             temperature, _ = _latest("temperature_C")
             humidity, _ = _latest("relative_humidity_pct")
@@ -575,11 +674,27 @@ async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
                 pm1=pm1,
                 vocIndex=voc_index,
                 noxIndex=nox_index,
+                pm25Latest=pm25_latest,
+                aqiMethod=aqi_method,
+                trend=_trend(pm25_readings),
             )
             sensors.append(sensor_obj)
         except Exception as e:
             print(f"Error processing sensor {sensor_data.get('name')}: {e}")
-    return sensors
+
+    # Network-wide PM2.5 by hour (oldest first): each hour is the mean of
+    # every sensor that reported in it.
+    network_hourly = []
+    for i in range(NOWCAST_HOURS - 1, -1, -1):
+        vals = network_hours[i]
+        if vals:
+            end = now_utc - timedelta(hours=i)
+            network_hourly.append({
+                "time": end.strftime("%Y-%m-%dT%H:%M:00"),
+                "pm2.5": round(sum(vals) / len(vals), 4),
+                "sensors": len(vals),
+            })
+    return sensors, network_hourly, readings_12h
 
 
 async def _fetch_chunk_async(
@@ -659,54 +774,45 @@ async def generate_historical_data(
     chunks: List[Dict[str, Any]] = [c for c in gathered if not isinstance(c, Exception)]
 
 
-    # aggregate: raw -> hourly buckets -> daily buckets
-    daily_sum   = defaultdict(float)
-    daily_count = defaultdict(int)
-
-
+    # Aggregate raw readings -> local hourly averages -> local daily averages.
+    # Adjacent chunks can overlap at their edges, so each timestamp counts once.
+    seen_ts = set()
+    hourly_sum = defaultdict(float)
+    hourly_count = defaultdict(int)
     for chunk in chunks:
-        # first pass: bucket into hours
-        hourly_sum   = defaultdict(float)
-        hourly_count = defaultdict(int)
-
-
         for ts_str, val_str in zip(chunk["time"], chunk["value"]):
+            if ts_str in seen_ts:
+                continue
             try:
-                dt = datetime.fromisoformat(ts_str.rstrip("Z")).replace(tzinfo=timezone.utc)
-                hour_bucket = dt.replace(minute=0, second=0, microsecond=0)
-                hourly_sum[hour_bucket]   += float(val_str)
-                hourly_count[hour_bucket] += 1
-            except Exception:
+                dt = datetime.fromisoformat(str(ts_str).rstrip("Z")).replace(tzinfo=timezone.utc)
+                val = float(val_str)
+            except (TypeError, ValueError):
                 continue
+            seen_ts.add(ts_str)
+            hour = dt.astimezone(LOCAL_TZ).replace(minute=0, second=0, microsecond=0)
+            hourly_sum[hour] += val
+            hourly_count[hour] += 1
 
+    # A day is the mean of its hourly averages, so a burst of readings in one
+    # hour doesn't outweigh the rest of the day.
+    daily_sum = defaultdict(float)
+    daily_count = defaultdict(int)
+    for hour, total in hourly_sum.items():
+        daily_sum[hour.date()] += total / hourly_count[hour]
+        daily_count[hour.date()] += 1
 
-        # second pass: collapse each hourly bucket into the day's tally
-        for hour_dt, total in hourly_sum.items():
-            count = hourly_count[hour_dt]
-            if count == 0:
-                continue
-            hourly_avg = total / count
-            day_key = hour_dt.date()
-            daily_sum[day_key]   += hourly_avg
-            daily_count[day_key] += 1
-
-
-    # build the final list, one entry per day (fills in missing days with None)
+    today = now.astimezone(LOCAL_TZ).date()
     result: List[Dict[str, Optional[float]]] = []
     for offset in range(days_to_return - 1, -1, -1):
-        day = (now - timedelta(days=offset)).date()
-        if daily_count[day]:
-            day_avg = round(daily_sum[day] / daily_count[day], 4)
-        else:
-            day_avg = None
-
-
-        ts_midnight = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        day = today - timedelta(days=offset)
+        day_avg = round(daily_sum[day] / daily_count[day], 4) if daily_count[day] else None
         result.append({
-            "timestamp": ts_midnight.strftime("%Y-%m-%dT00:00:00"),
-            output_key: day_avg
+            # Local calendar day with no timezone suffix, so browsers parse it
+            # as local midnight and label the correct date.
+            "timestamp": f"{day.isoformat()}T00:00:00",
+            "date": day.isoformat(),
+            output_key: day_avg,
         })
-
 
     return result
 
@@ -798,74 +904,47 @@ def calculate_statistics(sensors: List[Sensor]) -> Dict:
 
 
 
-async def refresh_data():
-
-    global todaysPoints
-
-    raw_data = fetch_pm25_data()
-    sensors = await generate_sensors_async(raw_data)
-
-
-    #Add to count to show how many datapoints were collected today
-    #Reset Every Day
-    if todaysPoints["count"] == date.today():
-        todaysPoints["count"] += 1
-        print("Count incremented:", todaysPoints["count"])
-    else:
-        todaysPoints["count"] = 0
-        todaysPoints["date"] = date.today()
-
-
-
-    #global previously_safe_ids
+async def _notify_newly_unhealthy(sensors: List[Sensor]) -> None:
+    """Post sensors that just crossed into an unhealthy category to the
+    Pipedream alert workflow. Does nothing until VITE_PIPEDREAM_REALTIME is set."""
+    unhealthy = {"Unhealthy for Sensitive Groups", "Unhealthy", "Very Unhealthy", "Hazardous"}
     previously_safe_ids = load_prev_safe_ids()
-
-    UNHEALTHY_CATEGORIES = {"Unhealthy", "Very Unhealthy", "Hazardous", "Unhealthy for Sensitive Groups"}
-    triggered_sensors = []
-
-    #Detect new unhealthy sensors
-    for sensor in sensors:
-        if sensor.aqiCategory and sensor.aqiCategory.category in UNHEALTHY_CATEGORIES:
-            if sensor.id in previously_safe_ids:
-               triggered_sensors.append(sensor)
-
-    if triggered_sensors:
-        # Send to PipeDream (use async httpx client for the notification)
-        async with httpx.AsyncClient() as notify_client:
-            await notify_client.post(os.getenv("VITE_PIPEDREAM_REALTIME"), json={
-                "sensors": [
-                    {"name": s.name, "aqi": s.aqi, "category": s.aqiCategory.category}
-                    for s in triggered_sensors
-                    ]
-            })
-        print(f"Triggered {len(triggered_sensors)} sensors!")
-        for s in triggered_sensors:
-            print(f"  -> {s.name} is now {s.aqiCategory.category}")
-
-    # Update previously_safe_ids for next check
-    new_safe_ids = {
-        sensor.id
-        for sensor in sensors
-        if sensor.aqiCategory and sensor.aqiCategory.category not in UNHEALTHY_CATEGORIES
-    }
-    save_prev_safe_ids(new_safe_ids)
+    triggered = [
+        s for s in sensors
+        if s.aqiCategory and s.aqiCategory.category in unhealthy and s.id in previously_safe_ids
+    ]
+    save_prev_safe_ids({
+        s.id for s in sensors
+        if s.aqiCategory and s.aqiCategory.category not in unhealthy
+    })
+    webhook = os.getenv("VITE_PIPEDREAM_REALTIME")
+    if not triggered or not webhook:
+        return
+    async with httpx.AsyncClient() as client:
+        await client.post(webhook, timeout=15.0, json={"sensors": [
+            {"name": s.name, "aqi": s.aqi, "category": s.aqiCategory.category}
+            for s in triggered
+        ]})
+    print(f"Alerted on {len(triggered)} newly unhealthy sensors")
 
 
+async def refresh_data():
+    # fetch_pm25_data makes a blocking HTTP call; run it off the event loop
+    # so API requests aren't stalled while a refresh is in progress.
+    raw_data = await asyncio.to_thread(fetch_pm25_data)
+    sensors, network_hourly, readings_12h = await generate_sensors_async(raw_data)
 
-
-    # Only generate hourly data for the first available sensor
-    if sensors:
-        default_sensor_id = sensors[0].id
-        hourly = generate_24hour_data(simpleaq_now(), "pm2.5_ug_m3", default_sensor_id)
-    else:
-        hourly = []
-
-    stats = calculate_statistics(sensors)
-
+    # Publish fresh data first. Alerts run afterwards and can never block it.
     DATA["sensors"] = sensors
-    DATA["hourly"] = hourly
-    DATA["statistics"] = stats
+    DATA["hourly"] = network_hourly
+    DATA["statistics"] = calculate_statistics(sensors)
+    DATA["readings_12h"] = readings_12h
     print("Data refreshed", datetime.now().isoformat())
+
+    try:
+        await _notify_newly_unhealthy(sensors)
+    except Exception as e:
+        print(f"[alerts] skipped: {e}")
 
 
 
@@ -955,12 +1034,16 @@ async def _refresh_historical_cache(cache_key, sensor_id, backend_field, time_ra
 def get_hourly(sensor_id: Optional[str] = Query(None), metric: Optional[str] = Query(None)):
     now = simpleaq_now()
 
+    if not metric:
+        metric = "pm2.5"
     if not sensor_id:
+        # Network-wide average for PM2.5 (from the latest refresh); other
+        # metrics still need a specific sensor.
+        if metric == "pm2.5":
+            return DATA["hourly"]
         if not DATA["sensors"]:
             return []
         sensor_id = DATA["sensors"][0].id
-    if not metric:
-        metric = "pm2.5"
 
 
     backend_field = DATA_VAL_DICT.get(metric)
@@ -979,10 +1062,14 @@ def get_statistics():
     return DATA["statistics"]
 
 
-#Global Counter Variable For Data Points / Day
 @app.get("/api/counter")
 def get_count():
-    return {"count": todaysPoints["count"],  "date": todaysPoints["date"]}
+    """PM2.5 readings received from the network over the last 12 hours."""
+    return {
+        "count": DATA.get("readings_12h", 0),
+        "window_hours": NOWCAST_HOURS,
+        "date": datetime.now(LOCAL_TZ).date().isoformat(),
+    }
 
 
 
@@ -1044,8 +1131,10 @@ async def get_streak():
             return {"days": 0, "active": False}
 
     streak = 0
-    for day in reversed(history):
+    for i, day in enumerate(reversed(history)):
         pm25_val = day.get("pm2.5")
+        if pm25_val is None and i == 0:
+            continue  # today may have no readings yet
         if pm25_val is not None and pm25_val <= AQI_BREAKPOINTS[0]["max"]:
             streak += 1
         else:
@@ -1093,7 +1182,7 @@ async def export_data(
 
     if format == "csv":
         output = io.StringIO()
-        writer = csv.DictWriter(output, fieldnames=["timestamp", "pm2.5"])
+        writer = csv.DictWriter(output, fieldnames=["date", "pm2.5"], extrasaction="ignore")
         writer.writeheader()
         for row in data:
             writer.writerow(row)

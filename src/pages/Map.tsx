@@ -7,11 +7,19 @@ import { Button } from '@/components/ui/button';
 import { Link } from 'react-router-dom';
 import Footer from '@/components/Footer'
 import { useSensors } from '@/hooks/useSensors';
+import { useQuery } from '@tanstack/react-query';
+import axios from 'axios';
+import { API } from '@/config/api';
 
 
 
 const Map = () => {
   const { data: realSensors = [], isLoading, error } = useSensors();
+  const { data: counter } = useQuery({
+    queryKey: ['counter'],
+    queryFn: async () => (await axios.get(API.counter)).data,
+    refetchInterval: 60000,
+  });
 
   if (error) {
     return (
@@ -204,8 +212,8 @@ const Map = () => {
                     <span className="font-medium">{new Set(realSensors.map((s: any) => `${s.location.lat.toFixed(2)},${s.location.lng.toFixed(2)}`)).size}</span>
                   </div>
                   <div className="flex justify-between items-center">
-                    <span className="text-muted-foreground">Data Points Today</span>
-                    <span className="font-medium">{realSensors.length * 6 * new Date().getHours()}</span>
+                    <span className="text-muted-foreground">Readings, last 12 h</span>
+                    <span className="font-medium">{counter ? counter.count.toLocaleString() : '—'}</span>
                   </div>
                 </div>
 

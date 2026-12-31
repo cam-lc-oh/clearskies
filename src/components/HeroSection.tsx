@@ -6,7 +6,7 @@ import { API } from '@/config/api';
 import { ArrowRight, Wind, Thermometer, CloudRain, Activity } from 'lucide-react';
 import { useSensors } from '@/hooks/useSensors';
 import { Button } from '@/components/ui/button';
-import { formatPM25 } from '@/utils/aqiUtils';
+import { formatPM25, calculateAQI } from '@/utils/aqiUtils';
 import { calculateStatistics } from '@/utils/dummyData';
 import DataCard from '@/components/ui/DataCard';
 import ParticleCanvas from '@/components/ParticleCanvas';
@@ -134,9 +134,8 @@ const HeroSection = () => {
   }
 
   const stats = calculateStatistics(realSensors);
-  const avgAQI = Math.round(
-    realSensors.reduce((sum: number, sensor: any) => sum + (sensor.aqi || 0), 0) / realSensors.length
-  );
+  // AQI of the average PM2.5, not the average of AQIs (the scale is piecewise).
+  const avgAQI = calculateAQI(stats.averagePM25);
 
   const goodCount = realSensors.filter((s: any) => s.aqiCategory?.category === 'Good').length;
   const percentage = Math.round((goodCount / realSensors.length) * 100);

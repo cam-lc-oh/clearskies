@@ -117,7 +117,7 @@ const AQIChart: React.FC<AQIChartProps> = ({
 
           responseData = filteredHistoricalData.map((item: any) => ({
             ...item, 
-            time: new Date(item.timestamp+'Z').toLocaleDateString([], {month: 'numeric', day: 'numeric'}), // e.g., "5/14"
+            time: new Date(item.timestamp).toLocaleDateString([], {month: 'numeric', day: 'numeric'}), // local day, e.g. "5/14"
             [dataKey]: item[backendField],
           }));
         }
