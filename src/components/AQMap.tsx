@@ -456,12 +456,6 @@ const AQMap = () => {
                     </div>
                   </div>
 
-                  {isStale(sensor.lastUpdated) && (
-                    <div className="text-[10px] text-gray-600 mb-1.5">
-                      This monitor hasn&rsquo;t sent particle readings recently, so the values
-                      above may be out of date.
-                    </div>
-                  )}
                   <div className="text-[9px] text-gray-500 text-center mb-1.5">
                     Updated {sensor.lastUpdated ? new Date(sensor.lastUpdated + 'Z').toLocaleString([], {
                       month: 'short',

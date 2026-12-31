@@ -262,13 +262,10 @@ const NetworkHealth = () => {
           {(data.not_reporting.length > 0 || needsAttention.length > 0) && (
             <ScrollReveal>
               <div className="glass-card rounded-xl p-6 mb-8 border border-orange-300/60">
-                <h2 className="text-lg font-semibold mb-1 flex items-center gap-2">
+                <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
                   <AlertTriangle className="h-5 w-5 text-orange-500" />
                   Needs attention
                 </h2>
-                <p className="text-xs text-muted-foreground mb-4">
-                  Monitors that are offline, missing a reading, or listed on the CAM-LC sheet but not sending anything.
-                </p>
                 <ul className="divide-y divide-border text-sm">
                   {data.not_reporting.map((m) => (
                     <li key={`nr-${m.nickname}`} className="py-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -276,7 +273,7 @@ const NetworkHealth = () => {
                         {m.nickname}
                         {m.region && <span className="text-muted-foreground font-normal"> &middot; Region {m.region}</span>}
                       </span>
-                      <span className="text-red-500">On the sheet, but SimpleAQ has no data from it</span>
+                      <span className="text-red-500">Not reporting</span>
                     </li>
                   ))}
                   {needsAttention.map((s) => (
@@ -286,9 +283,10 @@ const NetworkHealth = () => {
                         {s.region && <span className="text-muted-foreground font-normal"> &middot; Region {s.region}</span>}
                       </span>
                       <span className={s.status === 'offline' ? 'text-red-500' : 'text-orange-500'}>
-                        {s.status !== 'online' ? `${statusConfig[s.status].label}, last reading: ${formatSince(s.minutes_since_update)}` : null}
-                        {s.status !== 'online' && (s.issues?.length ?? 0) > 0 ? '; ' : null}
-                        {(s.issues ?? []).filter(i => !i.startsWith('No PM2.5')).join('; ')}
+                        {[
+                          s.status !== 'online' ? `${statusConfig[s.status].label} · ${formatSince(s.minutes_since_update)}` : null,
+                          ...(s.issues ?? []).filter(i => !i.startsWith('No PM2.5')),
+                        ].filter(Boolean).join(' · ')}
                       </span>
                     </li>
                   ))}
@@ -377,14 +375,11 @@ const NetworkHealth = () => {
           {/* Recent Outages Log */}
           <ScrollReveal delay={0.2}>
             <div className="mt-10">
-              <h2 className="text-xl font-semibold mb-1">Outages seen on this device (last 7 days)</h2>
-              <p className="text-xs text-muted-foreground mb-4">
-                Recorded whenever this page is opened in this browser, so it only covers visits from here.
-              </p>
+              <h2 className="text-xl font-semibold mb-4">Recent Outages (Last 7 Days)</h2>
               {outageLog.length === 0 ? (
                 <div className="glass-card rounded-xl p-8 text-center">
                   <CheckCircle2 className="h-10 w-10 text-green-400 mx-auto mb-3" />
-                  <p className="text-muted-foreground font-medium">None seen from this browser yet</p>
+                  <p className="text-muted-foreground font-medium">No outages recorded</p>
                 </div>
               ) : (
                 <div className="glass-card rounded-xl overflow-hidden">

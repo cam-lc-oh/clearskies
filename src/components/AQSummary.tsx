@@ -122,10 +122,10 @@ const AQSummary = () => {
                       <ArrowUp className="h-4 w-4 mr-1" />
                     }
                     {change === null
-                      ? 'Not enough data for a 3-hour trend yet'
+                      ? null
                       : isFlat
-                        ? 'No change in the last 3 hours'
-                        : `${change > 0 ? '+' : ''}${change.toFixed(1)} µg/m³ vs. 3 hours ago`}
+                        ? 'Steady over 3 hours'
+                        : `${change > 0 ? '+' : ''}${change.toFixed(1)} µg/m³ in 3 hours`}
                   </span>
                 </div>
               </div>

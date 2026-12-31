@@ -1228,13 +1228,13 @@ def get_network_health():
         pm_stuck = last is not None and s.aqiMethod == "nowcast" and s.pm25 == 0
         issues = []
         if last is None:
-            issues.append("No PM2.5 readings in the last 12 hours")
+            issues.append("No PM2.5 in 12 h")
         elif pm_stuck:
-            issues.append("PM2.5 stuck at 0 for 12 hours; particle sensor may need attention")
+            issues.append("PM2.5 stuck at 0")
         for label, value in (("temperature", s.temperature), ("humidity", s.humidity),
                              ("pressure", s.pressure)):
             if value is None:
-                issues.append(f"No {label} reading")
+                issues.append(f"No {label}")
 
         # -25 for each core reading that's missing or not trustworthy.
         missing = [last is None or pm_stuck, s.temperature is None,
