@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import axios from 'axios';
 import { API } from '@/config/api';
+import { apiGet } from '@/lib/queryClient';
 import { AQI_BREAKPOINTS } from '@/utils/aqiUtils';
 import { Clock, Sun } from 'lucide-react';
 
@@ -34,20 +34,9 @@ const BestTimeTimeline = () => {
   useEffect(() => {
     const fetchHourly = async () => {
       try {
-        // Get all sensors
-        const sensorsRes = await axios.get(API.sensors);
-        const sensors = sensorsRes.data;
-        if (!sensors || sensors.length === 0) { setLoading(false); return; }
-
-        // Fetch hourly data for all sensors in parallel
-        const allHourly = await Promise.all(
-          sensors.map(async (s: any) => {
-            try {
-              const res = await axios.get(API.hourly, { params: { sensor_id: s.id, metric: 'pm2.5' } });
-              return res.data;
-            } catch { return []; }
-          })
-        );
+        // Network-wide hourly PM2.5 for the last 24 hours, one request.
+        const { data: network } = await apiGet(API.hourly);
+        const allHourly = [network];
 
         // Average PM2.5 per hour across all sensors
         const hourMap: Record<string, { sum: number; count: number; time: string }> = {};

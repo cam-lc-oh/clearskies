@@ -1,31 +1,58 @@
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import ScrollToTop from "./components/ScrollToTop";
+import { queryClient, persister, PERSIST_MAX_AGE } from "./lib/queryClient";
 
 // Each page loads on demand, so the Google Sites embed only downloads the
 // map instead of every page's charts and animations.
-const Index = lazy(() => import("./pages/Index"));
-const Dashboard = lazy(() => import("./pages/Dashboard"));
-const Map = lazy(() => import("./pages/Map"));
-const EmbedMap = lazy(() => import("./pages/EmbedMap"));
-const LearnPage = lazy(() => import("./pages/LearnPage"));
-const Contact = lazy(() => import("./pages/Contact"));
-const NotFound = lazy(() => import("./pages/NotFound"));
-const AboutPage = lazy(() => import("./pages/AboutPage"));
-const NetworkHealth = lazy(() => import("./pages/NetworkHealth"));
+const pages = {
+  Index: () => import("./pages/Index"),
+  Dashboard: () => import("./pages/Dashboard"),
+  Map: () => import("./pages/Map"),
+  EmbedMap: () => import("./pages/EmbedMap"),
+  LearnPage: () => import("./pages/LearnPage"),
+  Contact: () => import("./pages/Contact"),
+  NotFound: () => import("./pages/NotFound"),
+  AboutPage: () => import("./pages/AboutPage"),
+  NetworkHealth: () => import("./pages/NetworkHealth"),
+};
+const Index = lazy(pages.Index);
+const Dashboard = lazy(pages.Dashboard);
+const Map = lazy(pages.Map);
+const EmbedMap = lazy(pages.EmbedMap);
+const LearnPage = lazy(pages.LearnPage);
+const Contact = lazy(pages.Contact);
+const NotFound = lazy(pages.NotFound);
+const AboutPage = lazy(pages.AboutPage);
+const NetworkHealth = lazy(pages.NetworkHealth);
 
-const queryClient = new QueryClient();
+// After the first page is up, quietly download the rest so moving between
+// pages is instant. Skipped inside the embed, which only ever shows the map.
+const usePreloadPages = () => {
+  useEffect(() => {
+    if (window.location.pathname.startsWith("/embed")) return;
+    const load = () => Object.values(pages).forEach((p) => p().catch(() => {}));
+    const idle = (window as any).requestIdleCallback;
+    const handle = idle ? idle(load, { timeout: 3000 }) : window.setTimeout(load, 1500);
+    return () => {
+      if (idle) (window as any).cancelIdleCallback?.(handle);
+      else window.clearTimeout(handle);
+    };
+  }, []);
+};
 
 const App = () => {
-  // Dashboard default is light; individual routes (e.g. EmbedMap) can
-  // apply the .dark class on mount if the host page needs dark mode.
+  usePreloadPages();
 
   return (
-    <QueryClientProvider client={queryClient}>
+    <PersistQueryClientProvider
+      client={queryClient}
+      persistOptions={{ persister, maxAge: PERSIST_MAX_AGE, buster: "v1" }}
+    >
       <TooltipProvider>
         <Toaster />
         <Sonner position="top-right" closeButton richColors />
@@ -46,7 +73,7 @@ const App = () => {
           </Suspense>
         </BrowserRouter>
       </TooltipProvider>
-    </QueryClientProvider>
+    </PersistQueryClientProvider>
   );
 };
 

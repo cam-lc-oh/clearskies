@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.heat';
 import { formatPM25 } from '@/utils/aqiUtils';
 import { X, LocateFixed } from 'lucide-react';
 import L from 'leaflet';
-import { Skeleton } from '@/components/ui/skeleton';
 import { useNavigate } from 'react-router-dom';
 import { Crosshair } from 'lucide-react';
 import { useSensors } from '@/hooks/useSensors';
@@ -38,14 +37,21 @@ const STALE_AFTER_MS = 2 * 60 * 60 * 1000;
 const isStale = (lastUpdated?: string | Date | null): boolean =>
   !lastUpdated || Date.now() - new Date(String(lastUpdated) + 'Z').getTime() > STALE_AFTER_MS;
 
+const iconCache = new Map<string, L.DivIcon>();
+
 const createColoredIcon = (aqiColor: string, regionColor?: string, stale = false) => {
   const ring = regionColor || 'rgba(255,255,255,0.7)';
-  return L.divIcon({
+  const cacheKey = `${aqiColor}|${ring}|${stale}`;
+  const cached = iconCache.get(cacheKey);
+  if (cached) return cached;
+  const icon = L.divIcon({
     className: 'custom-div-icon',
     html: `<div style="background-color: ${aqiColor}; width: 42px; opacity: ${stale ? 0.45 : 0.85}; height: 42px; border-radius: 50%; box-shadow: 0 0 0 3px ${ring}, 0 0 0 5px ${aqiColor}30; display: flex; align-items: center; justify-content: center;"></div>`,
     iconSize: [42, 42],
     iconAnchor: [21, 21],
   });
+  iconCache.set(cacheKey, icon);
+  return icon;
 };
 
 // Small fixed nudge per sensor so co-located monitors don't sit exactly on
@@ -56,11 +62,13 @@ const stableOffset = (id: string, salt: number, range: number): number => {
   return ((h % 1000) / 1000) * range;
 };
 
-const FitBounds = ({ sensors }: { sensors: any[] }) => {
+const FitBounds = ({ sensors, fitKey }: { sensors: any[]; fitKey: string }) => {
   const map = useMap();
+  const fittedFor = useRef<string | null>(null);
 
   useEffect(() => {
-    if (sensors.length > 0) {
+    if (sensors.length > 0 && fittedFor.current !== fitKey) {
+      fittedFor.current = fitKey;
       const bounds = L.latLngBounds(
         sensors.map((sensor) => [
           sensor.location.lat + stableOffset(sensor.id, 1, 0.0005),
@@ -308,14 +316,6 @@ const AQMap = () => {
     );
   }
 
-  if (isLoading) {
-    return (
-      <div className="relative w-full h-full rounded-xl shadow-sm overflow-hidden">
-        <Skeleton className="w-full h-full" />
-      </div>
-    );
-  }
-
   return (
     <div className="relative w-full h-full rounded-xl shadow-sm overflow-hidden">
       <MapContainer
@@ -338,7 +338,7 @@ const AQMap = () => {
     <RecenterButton sensors={sensors} />
 
 
-        {visibleSensors.length > 0 && <FitBounds sensors={visibleSensors} />}
+        {visibleSensors.length > 0 && <FitBounds sensors={visibleSensors} fitKey={regionFilter} />}
 
         <HeatmapLayer sensors={visibleSensors} visible={showHeatmap} />
 

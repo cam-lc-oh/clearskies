@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { motion, useInView } from 'framer-motion';
-import axios from 'axios';
 import { API } from '@/config/api';
+import { apiGet } from '@/lib/queryClient';
 import { Flame } from 'lucide-react';
 
 const StreakCounter = () => {
@@ -14,7 +14,7 @@ const StreakCounter = () => {
   useEffect(() => {
     const fetchStreak = async () => {
       try {
-        const res = await axios.get(API.streak);
+        const res = await apiGet(API.streak);
         setStreak(res.data.days);
         setIsActive(res.data.active);
       } catch {

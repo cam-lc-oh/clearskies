@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import axios from 'axios';
 import { API } from '@/config/api';
+import { apiGet } from '@/lib/queryClient';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
 } from 'recharts';
@@ -24,7 +24,7 @@ const SensorCompare = () => {
   useEffect(() => {
     const fetchSensors = async () => {
       try {
-        const res = await axios.get(API.sensors);
+        const res = await apiGet(API.sensors);
         const sensorList = res.data.map((s: any) => ({ id: s.id, name: s.name }));
         setSensors(sensorList);
         const nameMap: Record<string, string> = {};
@@ -49,9 +49,7 @@ const SensorCompare = () => {
         await Promise.all(selected.map(async (sid) => {
           const name = sensorNames[sid] || sid;
           try {
-            const res = await axios.get(API.hourly, {
-              params: { sensor_id: sid, metric: 'pm2.5' }
-            });
+            const res = await apiGet(API.hourly, { sensor_id: sid, metric: 'pm2.5' });
             res.data.forEach((point: any) => {
               const time = new Date(point.time + 'Z').toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
               if (!timeMap[time]) timeMap[time] = { time };
@@ -110,7 +108,7 @@ const SensorCompare = () => {
 
       {/* Chart */}
       <div className="w-full h-[280px]">
-        {loading ? (
+        {loading && chartData.length === 0 ? (
           <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
             Loading comparison...
           </div>

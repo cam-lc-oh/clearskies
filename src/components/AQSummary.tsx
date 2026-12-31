@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import axios from 'axios';
 import { ArrowUpRight, ArrowDown, ArrowUp } from 'lucide-react';
 import { API } from '@/config/api';
-import { getAQICategory, formatPM25, getHealthRecommendations } from '@/utils/aqiUtils';
+import { apiGet } from '@/lib/queryClient';
+import { getAQICategory, formatPM25, getHealthRecommendations, AQI_BREAKPOINTS } from '@/utils/aqiUtils';
 import {calculateStatistics} from '@/utils/dummyData'
 import { cn } from '@/lib/utils';
 import { useSensors } from '@/hooks/useSensors';
@@ -16,7 +16,7 @@ const AQSummary = () => {
   useEffect(() => {
     const fetchHourly = async () => {
       try {
-        const res = await axios.get(API.hourly);
+        const res = await apiGet(API.hourly);
         setHourlyData(res.data);
       } catch { /* silent */ }
       setHourlyLoading(false);
@@ -151,14 +151,11 @@ const AQSummary = () => {
               <h3 className="text-lg font-medium mb-4">Air Quality Index Scale Based on PM2.5</h3>
 
               <div className="space-y-3">
-                {[
-                  { label: 'Good', range: '0-12 µg/m³', color: '#4ade80' },
-                  { label: 'Moderate', range: '12.1-35.4 µg/m³', color: '#facc15' },
-                  { label: 'Unhealthy for Sensitive Groups', range: '35.5-55.4 µg/m³', color: '#fb923c' },
-                  { label: 'Unhealthy', range: '55.5-150.4 µg/m³', color: '#f87171' },
-                  { label: 'Very Unhealthy', range: '150.5-250.4 µg/m³', color: '#c084fc' },
-                  { label: 'Hazardous', range: '250.5+ µg/m³', color: '#ef4444' },
-                ].map((item) => (
+                {AQI_BREAKPOINTS.map((bp, i) => ({
+                  label: bp.category,
+                  range: i === AQI_BREAKPOINTS.length - 1 ? `${bp.min}+ µg/m³` : `${bp.min}–${bp.max} µg/m³`,
+                  color: bp.color,
+                })).map((item) => (
                   <div key={item.label} className="flex items-center">
                     <div 
                       className="w-4 h-4 rounded-full mr-3 flex-shrink-0" 

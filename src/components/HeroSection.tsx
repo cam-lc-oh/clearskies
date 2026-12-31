@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
-import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { API } from '@/config/api';
+import { apiGet } from '@/lib/queryClient';
 import { ArrowRight, Wind, Thermometer, CloudRain, Activity } from 'lucide-react';
 import { useSensors } from '@/hooks/useSensors';
 import { Button } from '@/components/ui/button';
@@ -73,7 +73,7 @@ const HeroSection = () => {
   useEffect(() => {
     const fetchBreathability = async () => {
       try {
-        const response = await axios.get(API.breathability);
+        const response = await apiGet(API.breathability);
         setBreathability(response.data);
       } catch {
         // API might not be available; compute locally once sensors load

@@ -5,9 +5,9 @@ import {
   CloudRain,
   AlertCircle,
 } from 'lucide-react';
-import axios from 'axios';
 import { formatPM25, calculateAQI, getAQICategory } from '@/utils/aqiUtils';
 import { API } from '@/config/api';
+import { apiGet } from '@/lib/queryClient';
 import AQIChart from './AQIChart';
 import DataTable from './DataTable';
 import DataCard from '@/components/ui/DataCard';
@@ -54,7 +54,7 @@ const sensorIdFromQuery = searchParams.get('sensorId');
 useEffect(() => {
   const fetchSensorNames = async () => {
     try {
-      const response = await axios.get(API.sensors);
+      const response = await apiGet(API.sensors);
       const sensors: SensorInfo[] = response.data.map((sensor: any) => ({
         id: sensor.id,
         name: sensor.name,
@@ -96,7 +96,7 @@ useEffect(() => {
   const fetchMainData = async () => {
     try {
       setIsLoading(true);
-      const response = await axios.get(API.sensors);
+      const response = await apiGet(API.sensors);
       setRealSensors(response.data);
     } catch (err) {
       setError(err instanceof Error ? err : new Error('Failed to fetch sensors'));

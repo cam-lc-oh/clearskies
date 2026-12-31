@@ -12,8 +12,8 @@ import {
   ResponsiveContainer,
   Text,
 } from 'recharts';
-import axios from 'axios';
 import { API } from '@/config/api';
+import { apiGet } from '@/lib/queryClient';
 // import { formatPM25 } from '@/utils/aqiUtils'; // This import was present but not used in the provided code.
 
 interface AQIChartProps {
@@ -71,12 +71,10 @@ const AQIChart: React.FC<AQIChartProps> = ({
         const backendField = metricAliasMap[selectedMetric!] || selectedMetric!;
 
         if (timeRange === '24h') {
-          const response = await axios.get(API.hourly, {
-            params: {
+          const response = await apiGet(API.hourly, {
               sensor_id: sensorId,
               metric: backendField, 
-            },
-          });
+            });
 
           responseData = response.data.map((item: any) => ({
             time: new Date(item.time+'Z').toLocaleTimeString([], {
@@ -87,13 +85,11 @@ const AQIChart: React.FC<AQIChartProps> = ({
           }));
         } else {
           // Fetch historical data from /api/historical
-          const response = await axios.get(API.historical, {
-            params: { 
+          const response = await apiGet(API.historical, { 
               time_range: timeRange,
               sensor_id: sensorId,
               metric: backendField,
-            },
-          });
+            });
 
           const now = new Date();
           // Start with the full data from the API response for the historical range
@@ -220,7 +216,7 @@ const AQIChart: React.FC<AQIChartProps> = ({
   };
 
   // Condition for loading or no data
-  const showLoadingOrNoData = (loading && !data) || (!loading && finalData.length === 0 && !error && sensorId);
+  const showLoadingOrNoData = (loading && finalData.length === 0) || (!loading && finalData.length === 0 && !error && sensorId);
 
 if (showLoadingOrNoData) {
   return (

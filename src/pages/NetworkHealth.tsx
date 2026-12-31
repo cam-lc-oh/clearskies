@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import axios from 'axios';
 import { API } from '@/config/api';
+import { apiGet } from '@/lib/queryClient';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import ScrollReveal from '@/components/ScrollReveal';
@@ -89,7 +89,7 @@ const NetworkHealth = () => {
       // Always fetch sensor data for PM2.5 readings
       let sensorData: any[] = [];
       try {
-        const sensorRes = await axios.get(API.sensors);
+        const sensorRes = await apiGet(API.sensors);
         sensorData = sensorRes.data;
       } catch { /* silent */ }
 
@@ -100,7 +100,7 @@ const NetworkHealth = () => {
       });
 
       try {
-        const res = await axios.get(API.networkHealth);
+        const res = await apiGet(API.networkHealth);
         const enriched = res.data.sensors.map((s: SensorHealth) => ({
           ...s,
           pm25: pmMap[s.id]?.pm25 ?? 0,

@@ -12,7 +12,7 @@ const CAM_COLORS = {
 };
 
 const EmbedMap = () => {
-  const { isLoading, error } = useSensors();
+  const { error } = useSensors();
 
   // Embed always runs in dark theme; the Google Site that hosts it is dark.
   useEffect(() => {
@@ -48,24 +48,6 @@ const EmbedMap = () => {
       className="w-screen h-screen relative overflow-hidden"
       style={{ backgroundColor: CAM_COLORS.bg }}
     >
-      {isLoading && (
-        <div
-          className="absolute inset-0 flex flex-col items-center justify-center z-10 gap-3"
-          style={{ backgroundColor: CAM_COLORS.bg }}
-        >
-          <div
-            className="h-10 w-10 rounded-full border-4 animate-spin"
-            style={{
-              borderColor: `${CAM_COLORS.olive}33`,
-              borderTopColor: CAM_COLORS.gold,
-            }}
-          />
-          <div className="text-xs uppercase tracking-widest" style={{ color: CAM_COLORS.olive }}>
-            Loading air quality data
-          </div>
-        </div>
-      )}
-
       <div className="absolute inset-0">
         <AQMap />
       </div>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import axios from 'axios';
 import { API } from '@/config/api';
+import { apiGet } from '@/lib/queryClient';
 import { getAQICategory } from '@/utils/aqiUtils';
 import { Calendar } from 'lucide-react';
 
@@ -26,9 +26,7 @@ const HeatmapCalendar = ({ sensorId }: { sensorId?: string }) => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const res = await axios.get(API.historical, {
-          params: { sensor_id: sensorId, metric: 'pm2.5', time_range: '30d' }
-        });
+        const res = await apiGet(API.historical, { sensor_id: sensorId, metric: 'pm2.5', time_range: '30d' });
 
         const dayData: DayData[] = res.data.map((entry: any) => {
           const pm25 = entry['pm2.5'] ?? entry.pm25 ?? null;
@@ -49,7 +47,7 @@ const HeatmapCalendar = ({ sensorId }: { sensorId?: string }) => {
     fetchData();
   }, [sensorId]);
 
-  if (loading) {
+  if (loading && days.length === 0) {
     return (
       <div className="glass-card rounded-xl p-5">
         <div className="h-24 flex items-center justify-center text-sm text-muted-foreground">
