@@ -2,7 +2,7 @@ from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from datetime import datetime, timedelta, date, timezone
+from datetime import datetime, timedelta, timezone
 import random
 import math
 import time
@@ -433,7 +433,64 @@ DATA = {
     "statistics": {},
     "readings_12h": 0,
     "not_reporting": [],
+    "sensor_hourly": {},
 }
+
+# In-memory PM2.5 readings per sensor for the last 24 hours, keyed by
+# timestamp (naive UTC). Filled with 24h on first sight of a sensor, then
+# topped up each refresh with only the readings since the newest one held.
+PM25_BUFFER: Dict[str, Dict[datetime, float]] = {}
+BUFFER_HOURS = 24
+
+# Same 24h buffer for the other chartable fields: field -> sensor -> readings.
+# The refresh fetches their last hour anyway (for the latest value); the first
+# 24h per sensor is backfilled once in the background (BACKFILLED).
+EXTRA_BUFFER_FIELDS = ["temperature_C", "relative_humidity_pct", "pressure_hPa",
+                       "pm1.0_ug_m3", "voc_index", "nox_index"]
+FIELD_BUFFERS: Dict[str, Dict[str, Dict[datetime, float]]] = {f: {} for f in EXTRA_BUFFER_FIELDS}
+BACKFILLED: set = set()  # (sensor_id, field)
+
+
+def _merge_readings(buf: Dict[datetime, float], values, times, cutoff: datetime) -> None:
+    for v, t in zip(values, times):
+        ts = _parse_ts(t)
+        if ts is None or ts < cutoff:
+            continue
+        try:
+            buf[ts] = float(v)
+        except (TypeError, ValueError):
+            continue
+    for ts in [ts for ts in buf if ts < cutoff]:
+        del buf[ts]
+
+
+def _hourly_from_buffer(buf: Dict[datetime, float], metric_key: str) -> List[Dict[str, Any]]:
+    """Clock-hour (UTC) averages for the last 24h, oldest first."""
+    first_hour = (utc_now_naive() - timedelta(hours=BUFFER_HOURS - 1)).replace(
+        minute=0, second=0, microsecond=0)
+    sums: Dict[datetime, float] = defaultdict(float)
+    counts: Dict[datetime, int] = defaultdict(int)
+    for ts, v in buf.items():
+        if ts >= first_hour:
+            h = ts.replace(minute=0, second=0, microsecond=0)
+            sums[h] += v
+            counts[h] += 1
+    return [{"time": h.strftime("%Y-%m-%dT%H:00:00"), metric_key: round(sums[h] / counts[h], 4)}
+            for h in sorted(sums)]
+
+# Daily PM2.5 averages per sensor, keyed by Ohio-local date string. Past
+# days never change, so each sensor's history is loaded once in the
+# background and today's value is kept current from PM25_BUFFER.
+DAILY_PM25: Dict[str, Dict[str, float]] = {}
+HISTORY_WARM: set = set()
+HISTORY_DAYS = 35
+
+
+def _parse_ts(ts: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(ts).rstrip("Z")).replace(tzinfo=None)
+    except Exception:
+        return None
 
 
 # ----------------------------------------
@@ -491,19 +548,20 @@ async def _fetch_sensor_field_async(
     return (sensor_id, field, graph_data, graph_times)
 
 
-async def generate_sensors_async(sensor_json: dict):
-    """Fetch all sensor fields in parallel using httpx.AsyncClient and asyncio.gather."""
-    sensors = []
+async def generate_sensors_async(sensor_json: dict) -> Dict[str, Any]:
+    """Build current Sensor objects plus hourly series. PM2.5 comes from the
+    in-memory 24h buffer (topped up incrementally); other fields need only
+    their latest value, so they fetch the last hour."""
+    empty = {"sensors": [], "network_hourly": [], "sensor_hourly": {},
+             "readings_12h": 0, "not_reporting": []}
     if not sensor_json:
         # Fetch failed or came back empty: don't report every monitor offline.
-        return sensors, [], 0, []
+        return empty
 
     # Filter the bbox result down to the sensors CAM-LC curates in the sheet.
-    # Matching: the simpleaq dict key is an internal cuid (like 'cm9ufuy...'),
-    # but each entry's 'name' field matches the sheet's Nickname column
-    # ('CAW25020', 'DIRTYBOX', 'Tracee', etc.), so match on name (case-
-    # insensitive). If the sheet isn't configured (allowed is empty), fall
-    # through to the old bbox-only behavior so nothing breaks during setup.
+    # The SimpleAQ dict key is an internal cuid; each entry's 'name' matches
+    # the sheet's Nickname column (case-insensitive). With no sheet
+    # configured, keep the whole bbox so nothing breaks during setup.
     allowed = get_allowed_sensors()  # keyed by nickname (lowercased)
     not_reporting = []
     if allowed:
@@ -519,26 +577,28 @@ async def generate_sensors_async(sensor_json: dict):
             if key not in present
         ]
 
-    fields = [
-        "pm2.5_ug_m3", "pressure_hPa", "temperature_C",
+    latest_fields = [
+        "pressure_hPa", "temperature_C",
         *field_variants("relative_humidity_pct"),
         "pm1.0_ug_m3", "voc_index", "nox_index",
     ]
     timestamp_str = simpleaq_now()
     now_utc = utc_now_naive()
 
-    # Build all fetch tasks for all sensors and all fields. PM2.5 needs the
-    # last 12 hours for NowCast; the other fields only need the latest value.
+    def pm25_range_hours(sid: str) -> int:
+        buf = PM25_BUFFER.get(sid)
+        if not buf:
+            return BUFFER_HOURS
+        gap_h = (now_utc - max(buf)).total_seconds() / 3600
+        return max(1, min(BUFFER_HOURS, math.ceil(gap_h) + 1))
+
     tasks = []
     async with httpx.AsyncClient() as client:
-        for sensor_id, sensor_data in sensor_json.items():
-            for f in fields:
-                range_hours = NOWCAST_HOURS if f == "pm2.5_ug_m3" else 1
-                tasks.append(
-                    _fetch_sensor_field_async(client, sensor_id, f, range_hours, timestamp_str)
-                )
-
-        # Fire all requests in parallel
+        for sensor_id in sensor_json:
+            tasks.append(_fetch_sensor_field_async(
+                client, sensor_id, "pm2.5_ug_m3", pm25_range_hours(sensor_id), timestamp_str))
+            for f in latest_fields:
+                tasks.append(_fetch_sensor_field_async(client, sensor_id, f, 1, timestamp_str))
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
     # results_map[sensor_id][field] = (values, times)
@@ -550,32 +610,28 @@ async def generate_sensors_async(sensor_json: dict):
         sid, field, graph_data, graph_times = result
         results_map[sid][field] = (graph_data, graph_times)
 
-    def _parse_ts(ts: Any) -> Optional[datetime]:
-        try:
-            return datetime.fromisoformat(str(ts).rstrip("Z")).replace(tzinfo=None)
-        except Exception:
-            return None
+    # Merge new PM2.5 into each sensor's buffer; drop readings older than 24h
+    # and buffers for sensors that are no longer listed.
+    cutoff = now_utc - timedelta(hours=BUFFER_HOURS)
+    for store in [PM25_BUFFER, *FIELD_BUFFERS.values()]:
+        for sid in [sid for sid in store if sid not in sensor_json]:
+            del store[sid]
+    for key in [k for k in BACKFILLED if k[0] not in sensor_json]:
+        BACKFILLED.discard(key)
+    for sid in sensor_json:
+        fetched = results_map.get(sid, {})
+        values, times = fetched.get("pm2.5_ug_m3", ([], []))
+        _merge_readings(PM25_BUFFER.setdefault(sid, {}), values, times, cutoff)
+        for field in EXTRA_BUFFER_FIELDS:
+            buf = FIELD_BUFFERS[field].setdefault(sid, {})
+            for variant in field_variants(field):
+                values, times = fetched.get(variant, ([], []))
+                _merge_readings(buf, values, times, cutoff)
 
-    def _readings(sensor_fields: dict, api_field: str):
-        """All (timestamp, value) pairs for a field, legacy names included."""
-        out = []
-        for f in field_variants(api_field):
-            values, times = sensor_fields.get(f, ([], []))
-            for v, t in zip(values, times):
-                ts = _parse_ts(t)
-                if ts is None:
-                    continue
-                try:
-                    out.append((ts, float(v)))
-                except (TypeError, ValueError):
-                    continue
-        return out
-
-    def _rolling_hourly(readings) -> List[Optional[float]]:
-        """Average readings into 60-minute windows ending now: index 0 is the
-        last 60 minutes, index 1 the hour before, and so on. Rolling windows
-        (rather than clock hours) keep the newest hour from being a nearly
-        empty partial bucket right after the top of the hour."""
+    def rolling_hourly(readings) -> List[Optional[float]]:
+        """Average into 60-minute windows ending now (index 0 = last 60 min).
+        Rolling windows keep the newest hour from being a nearly empty
+        partial bucket right after the top of the hour."""
         buckets: List[List[float]] = [[] for _ in range(NOWCAST_HOURS)]
         for ts, v in readings:
             age_h = (now_utc - ts).total_seconds() / 3600
@@ -583,10 +639,10 @@ async def generate_sensors_async(sensor_json: dict):
                 buckets[int(age_h)].append(v)
         return [sum(b) / len(b) if b else None for b in buckets]
 
-    def _trend(readings) -> Optional[str]:
-        """Compare the last 10 minutes with the 10 minutes ending 30 minutes
-        ago. Only calls it rising/falling past both a 10% and a 1 ug/m3
-        change, so normal sensor jitter reads as steady."""
+    def trend(readings) -> Optional[str]:
+        """Last 10 minutes vs the 10 minutes ending 30 minutes ago. Rising or
+        falling only past both a 10% and a 1 ug/m3 change, so normal sensor
+        jitter reads as steady."""
         def window(lo_min, hi_min):
             vals = [v for ts, v in readings
                     if lo_min <= (now_utc - ts).total_seconds() / 60 < hi_min]
@@ -601,10 +657,19 @@ async def generate_sensors_async(sensor_json: dict):
             return "falling"
         return "steady"
 
-    network_hours: List[List[float]] = [[] for _ in range(NOWCAST_HOURS)]
+    # Clock hours (UTC) for the last 24h, and today's start in Ohio time
+    # expressed as naive UTC (Ohio's offset is whole hours, so local hours
+    # line up with UTC hours).
+    first_hour = (now_utc - timedelta(hours=BUFFER_HOURS - 1)).replace(minute=0, second=0, microsecond=0)
+    local_midnight = datetime.now(LOCAL_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start_utc = local_midnight.astimezone(timezone.utc).replace(tzinfo=None)
+    today_iso = local_midnight.date().isoformat()
+
+    sensors: List[Sensor] = []
+    sensor_hourly: Dict[str, List[Dict[str, Any]]] = {}
+    network_by_hour: Dict[datetime, List[float]] = defaultdict(list)
     readings_12h = 0
 
-    # Build Sensor objects from the fetched data
     for sensor_id, sensor_data in sensor_json.items():
         try:
             name = sensor_data.get("name")
@@ -613,10 +678,9 @@ async def generate_sensors_async(sensor_json: dict):
             value = sensor_data.get("value")
             field_data = results_map.get(sensor_id, {})
 
-            def _latest(api_field: str):
+            def latest(api_field: str):
                 """Most recent numeric reading for a field, checking legacy
-                field names too. Returns (value, timestamp) or (None, None).
-                A missing reading stays None; it never becomes 0."""
+                field names too. Missing stays None; it never becomes 0."""
                 best_val, best_ts = None, None
                 for f in field_variants(api_field):
                     values, times = field_data.get(f, ([], []))
@@ -631,43 +695,58 @@ async def generate_sensors_async(sensor_json: dict):
                         break
                 return best_val, best_ts
 
-            # pm2.5: NowCast over the last 12 hours (EPA's real-time method).
-            # Falls back to the latest single reading when there isn't
-            # enough recent history for NowCast.
-            pm25_latest, pm25_ts = _latest("pm2.5_ug_m3")
-            if pm25_latest is None:
+            readings = sorted(PM25_BUFFER.get(sensor_id, {}).items())  # oldest first
+            readings_12h += sum(1 for ts, _ in readings if (now_utc - ts).total_seconds() < 12 * 3600)
+
+            # PM2.5: NowCast over the last 12 hours (EPA's real-time method),
+            # falling back to the latest reading without enough history.
+            if readings:
+                pm25_ts, pm25_latest = readings[-1]
+            else:
+                pm25_ts = None
                 try:
                     pm25_latest = float(value) if value is not None else None
                 except (TypeError, ValueError):
                     pm25_latest = None
-            pm25_readings = _readings(field_data, "pm2.5_ug_m3")
-            readings_12h += len(pm25_readings)
-            hourly_pm25 = _rolling_hourly(pm25_readings)
-            for i, h in enumerate(hourly_pm25):
-                if h is not None:
-                    network_hours[i].append(h)
-            nc = nowcast(hourly_pm25)
+            nc = nowcast(rolling_hourly(readings))
             if nc is not None:
                 pm25, aqi_method = nc, "nowcast"
             else:
                 pm25 = pm25_latest if pm25_latest is not None else 0.0
                 aqi_method = "instant"
 
-            temperature, _ = _latest("temperature_C")
-            humidity, _ = _latest("relative_humidity_pct")
-            pressure, _ = _latest("pressure_hPa")
-            pm1, _ = _latest("pm1.0_ug_m3")
-            voc_index, _ = _latest("voc_index")
-            nox_index, _ = _latest("nox_index")
+            # Hourly PM2.5 (clock hours) for charts, the network series, and
+            # today's daily average.
+            hour_sum: Dict[datetime, float] = defaultdict(float)
+            hour_n: Dict[datetime, int] = defaultdict(int)
+            for ts, v in readings:
+                if ts >= first_hour:
+                    h = ts.replace(minute=0, second=0, microsecond=0)
+                    hour_sum[h] += v
+                    hour_n[h] += 1
+            hourly = {h: hour_sum[h] / hour_n[h] for h in hour_sum}
+            sensor_hourly[sensor_id] = [
+                {"time": h.strftime("%Y-%m-%dT%H:00:00"), "pm2.5": round(avg, 4)}
+                for h, avg in sorted(hourly.items())
+            ]
+            for h, avg in hourly.items():
+                network_by_hour[h].append(avg)
+            today_hours = [avg for h, avg in hourly.items() if h >= today_start_utc]
+            if today_hours:
+                DAILY_PM25.setdefault(sensor_id, {})[today_iso] = round(
+                    sum(today_hours) / len(today_hours), 4)
 
-            # When the sensor itself last reported (UTC, naive). Falls back to
-            # None rather than "now" so stale sensors aren't shown as fresh.
-            last_updated = pm25_ts
+            temperature, _ = latest("temperature_C")
+            humidity, _ = latest("relative_humidity_pct")
+            pressure, _ = latest("pressure_hPa")
+            pm1, _ = latest("pm1.0_ug_m3")
+            voc_index, _ = latest("voc_index")
+            nox_index, _ = latest("nox_index")
 
             allowed_meta = (
                 allowed.get(str(name or "").strip().lower(), {}) if allowed else {}
             )
-            sensor_obj = Sensor(
+            sensors.append(Sensor(
                 id=sensor_id,
                 name=name,
                 location=Location(lat=float(latitude), lng=float(longitude)),
@@ -675,7 +754,9 @@ async def generate_sensors_async(sensor_json: dict):
                 temperature=temperature,
                 humidity=humidity,
                 pressure=pressure,
-                lastUpdated=last_updated,
+                # When the sensor itself last reported PM2.5 (naive UTC). None
+                # rather than "now", so a stale sensor isn't shown as fresh.
+                lastUpdated=pm25_ts,
                 aqi=calculate_aqi(pm25),
                 aqiCategory=get_aqi_category(pm25),
                 region=allowed_meta.get("region"),
@@ -685,25 +766,106 @@ async def generate_sensors_async(sensor_json: dict):
                 noxIndex=nox_index,
                 pm25Latest=pm25_latest,
                 aqiMethod=aqi_method,
-                trend=_trend(pm25_readings),
-            )
-            sensors.append(sensor_obj)
+                trend=trend(readings),
+            ))
         except Exception as e:
             print(f"Error processing sensor {sensor_data.get('name')}: {e}")
 
-    # Network-wide PM2.5 by hour (oldest first): each hour is the mean of
-    # every sensor that reported in it.
-    network_hourly = []
-    for i in range(NOWCAST_HOURS - 1, -1, -1):
-        vals = network_hours[i]
-        if vals:
-            end = now_utc - timedelta(hours=i)
-            network_hourly.append({
-                "time": end.strftime("%Y-%m-%dT%H:%M:00"),
-                "pm2.5": round(sum(vals) / len(vals), 4),
-                "sensors": len(vals),
-            })
-    return sensors, network_hourly, readings_12h, not_reporting
+    # Network PM2.5 by clock hour (oldest first): mean of every sensor that
+    # reported in that hour.
+    network_hourly = [
+        {"time": h.strftime("%Y-%m-%dT%H:00:00"),
+         "pm2.5": round(sum(v) / len(v), 4), "sensors": len(v)}
+        for h, v in sorted(network_by_hour.items())
+    ]
+
+    # Keep the daily store bounded.
+    oldest_kept = (local_midnight.date() - timedelta(days=HISTORY_DAYS + 5)).isoformat()
+    for store in DAILY_PM25.values():
+        for d in [d for d in store if d < oldest_kept]:
+            del store[d]
+
+    return {"sensors": sensors, "network_hourly": network_hourly,
+            "sensor_hourly": sensor_hourly, "readings_12h": readings_12h,
+            "not_reporting": not_reporting}
+
+
+async def backfill_field_buffers() -> None:
+    """Fill each sensor's first 24h for the extra chart fields, once. After
+    that the 10-minute refresh keeps them current for free."""
+    pending = [(s.id, f) for s in DATA["sensors"] for f in EXTRA_BUFFER_FIELDS
+               if (s.id, f) not in BACKFILLED]
+    if not pending:
+        return
+    sem = asyncio.Semaphore(4)
+    stamp = simpleaq_now()
+
+    async def one(client, sid: str, field: str):
+        async with sem:
+            got = await asyncio.gather(*[
+                _fetch_sensor_field_async(client, sid, variant, BUFFER_HOURS, stamp)
+                for variant in field_variants(field)])
+        cutoff = utc_now_naive() - timedelta(hours=BUFFER_HOURS)
+        buf = FIELD_BUFFERS[field].setdefault(sid, {})
+        for _, _, values, times in got:
+            _merge_readings(buf, values, times, cutoff)
+        BACKFILLED.add((sid, field))
+
+    t0 = time.time()
+    async with httpx.AsyncClient() as client:
+        await asyncio.gather(*(one(client, sid, f) for sid, f in pending))
+    print(f"[buffers] backfilled {len(pending)} sensor-fields ({time.time() - t0:.0f}s)")
+
+
+async def warm_caches() -> None:
+    """Background work after startup: 24h chart buffers first (fast), then the
+    35-day daily history (slow, SimpleAQ serves ~6s per week of data)."""
+    try:
+        await backfill_field_buffers()
+    except Exception as e:
+        print(f"[buffers] backfill failed, will retry: {e}")
+    await warm_history()
+
+
+async def warm_history() -> None:
+    """Load 35 days of daily PM2.5 for every sensor not loaded yet. Past days
+    never change, so this runs once per sensor (new sensors get picked up on
+    the next run); refresh_data keeps today current from the 24h buffer."""
+    pending = [s.id for s in DATA["sensors"] if s.id not in HISTORY_WARM]
+    if not pending:
+        return
+    # Two at a time: SimpleAQ takes ~6s per week of data, and a gentler
+    # load keeps API responses quick while history fills in after a deploy.
+    sem = asyncio.Semaphore(2)
+    today = datetime.now(LOCAL_TZ).date().isoformat()
+
+    async def one(sid: str):
+        async with sem:
+            try:
+                rows = await generate_historical_data(sid, "pm2.5_ug_m3", "30d", strict=True)
+            except Exception as e:
+                print(f"[history] {sid} not loaded, will retry: {e}")
+                return
+            store = DAILY_PM25.setdefault(sid, {})
+            for r in rows:
+                if r["date"] != today and r.get("pm2.5") is not None:
+                    store[r["date"]] = r["pm2.5"]
+            HISTORY_WARM.add(sid)
+
+    t0 = time.time()
+    await asyncio.gather(*(one(sid) for sid in pending))
+    print(f"[history] loaded {len(HISTORY_WARM)} sensors ({time.time() - t0:.0f}s)")
+
+
+def _history_from_store(sensor_id: str, time_range: Optional[str]) -> List[Dict[str, Any]]:
+    days = 7 if time_range == "7d" else HISTORY_DAYS
+    store = DAILY_PM25.get(sensor_id, {})
+    today = datetime.now(LOCAL_TZ).date()
+    rows = []
+    for offset in range(days - 1, -1, -1):
+        d = (today - timedelta(days=offset)).isoformat()
+        rows.append({"timestamp": f"{d}T00:00:00", "date": d, "pm2.5": store.get(d)})
+    return rows
 
 
 async def _fetch_chunk_async(
@@ -732,7 +894,7 @@ async def _fetch_chunk_async(
     except Exception as e:
         print("  fetch failed:", repr(e))
         raise
-    data = resp.json()
+    data = await asyncio.to_thread(resp.json)
     data.pop("sensor", None)
     # ensure shape
     return {
@@ -741,49 +903,10 @@ async def _fetch_chunk_async(
     }
 
 
-async def generate_historical_data(
-    sensor_id: str,
-    api_field: str,
-    time_range: str
-) -> List[Dict[str, Optional[float]]]:
-    if time_range == "7d":
-        days_to_return = 7
-    else:  # "30d" or anything else
-        days_to_return = 35
-
-
-    chunk_days  = 7
-    chunk_hours = chunk_days * 24
-
-
-    # map api_field to output key
-    output_key = INVERSE_DATA_VAL_DICT.get(api_field)
-    if output_key is None:
-        raise ValueError(f"No matching output key for API field: {api_field}")
-
-
-    # build list of chunk end-times
-    now = datetime.now(timezone.utc)
-    num_chunks = (days_to_return + chunk_days - 1) // chunk_days
-    end_times = [
-        (now - timedelta(days=i * chunk_days))
-        .strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        for i in range(num_chunks)
-    ]
-
-
-    # fetch all chunks in parallel
-    async with httpx.AsyncClient() as client:
-        tasks = [
-            _fetch_chunk_async(client, sensor_id, f, et, chunk_hours)
-            for f in field_variants(api_field)
-            for et in end_times
-        ]
-        gathered = await asyncio.gather(*tasks, return_exceptions=True)
-    chunks: List[Dict[str, Any]] = [c for c in gathered if not isinstance(c, Exception)]
-
-
-    # Aggregate raw readings -> local hourly averages -> local daily averages.
+def _daily_rows(chunks: List[Dict[str, Any]], now: datetime, days_to_return: int,
+                output_key: str) -> List[Dict[str, Optional[float]]]:
+    """Raw readings -> Ohio-local hourly averages -> daily averages. CPU-bound;
+    callers run it on a worker thread."""
     # Adjacent chunks can overlap at their edges, so each timestamp counts once.
     seen_ts = set()
     hourly_sum = defaultdict(float)
@@ -824,6 +947,54 @@ async def generate_historical_data(
         })
 
     return result
+
+
+async def generate_historical_data(
+    sensor_id: str,
+    api_field: str,
+    time_range: str,
+    strict: bool = False,
+) -> List[Dict[str, Optional[float]]]:
+    if time_range == "7d":
+        days_to_return = 7
+    else:  # "30d" or anything else
+        days_to_return = 35
+
+
+    chunk_days  = 7
+    chunk_hours = chunk_days * 24
+
+
+    # map api_field to output key
+    output_key = INVERSE_DATA_VAL_DICT.get(api_field)
+    if output_key is None:
+        raise ValueError(f"No matching output key for API field: {api_field}")
+
+
+    # build list of chunk end-times
+    now = datetime.now(timezone.utc)
+    num_chunks = (days_to_return + chunk_days - 1) // chunk_days
+    end_times = [
+        (now - timedelta(days=i * chunk_days))
+        .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        for i in range(num_chunks)
+    ]
+
+
+    # fetch all chunks in parallel
+    async with httpx.AsyncClient() as client:
+        tasks = [
+            _fetch_chunk_async(client, sensor_id, f, et, chunk_hours)
+            for f in field_variants(api_field)
+            for et in end_times
+        ]
+        gathered = await asyncio.gather(*tasks, return_exceptions=True)
+    if strict and any(isinstance(c, Exception) for c in gathered):
+        raise RuntimeError("one or more history chunks failed")
+    chunks: List[Dict[str, Any]] = [c for c in gathered if not isinstance(c, Exception)]
+
+
+    return await asyncio.to_thread(_daily_rows, chunks, now, days_to_return, output_key)
 
 
 
@@ -943,14 +1114,16 @@ async def refresh_data():
     # fetch_pm25_data makes a blocking HTTP call; run it off the event loop
     # so API requests aren't stalled while a refresh is in progress.
     raw_data = await asyncio.to_thread(fetch_pm25_data)
-    sensors, network_hourly, readings_12h, not_reporting = await generate_sensors_async(raw_data)
+    result = await generate_sensors_async(raw_data)
+    sensors = result["sensors"]
 
     # Publish fresh data first. Alerts run afterwards and can never block it.
     DATA["sensors"] = sensors
-    DATA["hourly"] = network_hourly
+    DATA["hourly"] = result["network_hourly"]
+    DATA["sensor_hourly"] = result["sensor_hourly"]
     DATA["statistics"] = calculate_statistics(sensors)
-    DATA["readings_12h"] = readings_12h
-    DATA["not_reporting"] = not_reporting
+    DATA["readings_12h"] = result["readings_12h"]
+    DATA["not_reporting"] = result["not_reporting"]
     print("Data refreshed", datetime.now().isoformat())
 
     try:
@@ -966,14 +1139,18 @@ async def refresh_data():
 
 scheduler = AsyncIOScheduler()
 scheduler.add_job(refresh_data, 'interval', minutes=10)
+scheduler.add_job(warm_caches, 'interval', minutes=30)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Load initial data and start the scheduler on server startup."""
+    """Load current data, start the scheduler, and load daily history in
+    the background so startup isn't held up by it."""
     await refresh_data()
     scheduler.start()
+    history_task = asyncio.create_task(warm_caches())
     yield
+    history_task.cancel()
     scheduler.shutdown(wait=False)
 
 
@@ -1021,6 +1198,9 @@ async def get_historical(
     if backend_field is None:
         return []
 
+    if backend_field == "pm2.5_ug_m3" and sensor_id in HISTORY_WARM:
+        return _history_from_store(sensor_id, time_range)
+
     cache_key = f"historical:{sensor_id}:{backend_field}:{time_range}"
     cached = cache.get(cache_key, max_age=600)
     if cached is not None:
@@ -1063,8 +1243,17 @@ def get_hourly(sensor_id: Optional[str] = Query(None), metric: Optional[str] = Q
         print(f"[WARNING] Unknown metric: {metric}")
         return []
 
-    print(f"[INFO] Fetching {metric} ({backend_field}) for sensor {sensor_id}")
-    return generate_24hour_data(now, backend_field, sensor_id)
+    if backend_field == "pm2.5_ug_m3" and sensor_id in DATA["sensor_hourly"]:
+        return DATA["sensor_hourly"][sensor_id]
+    if (sensor_id, backend_field) in BACKFILLED:
+        return _hourly_from_buffer(FIELD_BUFFERS[backend_field].get(sensor_id, {}), metric)
+
+    cache_key = f"hourly:{sensor_id}:{backend_field}"
+    if cache.is_fresh(cache_key, max_age=600):
+        return cache.get(cache_key)
+    data = generate_24hour_data(now, backend_field, sensor_id)
+    cache.set(cache_key, data)
+    return data
 
 
 
@@ -1129,25 +1318,22 @@ def get_breathability():
 
 
 @app.get("/api/streak")
-async def get_streak():
-    if not DATA["sensors"]:
+def get_streak():
+    """Consecutive days (ending today) the network's average daily PM2.5
+    stayed in the EPA "Good" range."""
+    warm = list(HISTORY_WARM)
+    if not warm:
         return {"days": 0, "active": False}
-    sensor_id = DATA["sensors"][0].id
-    cache_key = f"historical:{sensor_id}:pm2.5_ug_m3:30d"
-    history = cache.get(cache_key)
-    if history is None:
-        try:
-            history = await generate_historical_data(sensor_id, "pm2.5_ug_m3", "30d")
-            cache.set(cache_key, history)
-        except:
-            return {"days": 0, "active": False}
-
+    today = datetime.now(LOCAL_TZ).date()
     streak = 0
-    for i, day in enumerate(reversed(history)):
-        pm25_val = day.get("pm2.5")
-        if pm25_val is None and i == 0:
-            continue  # today may have no readings yet
-        if pm25_val is not None and pm25_val <= AQI_BREAKPOINTS[0]["max"]:
+    for offset in range(HISTORY_DAYS):
+        d = (today - timedelta(days=offset)).isoformat()
+        vals = [DAILY_PM25[sid][d] for sid in warm if d in DAILY_PM25.get(sid, {})]
+        if not vals:
+            if offset == 0:
+                continue  # nothing reported yet today
+            break
+        if sum(vals) / len(vals) <= AQI_BREAKPOINTS[0]["max"]:
             streak += 1
         else:
             break
@@ -1165,7 +1351,13 @@ async def compare_sensors(
     results = {}
     if time_range == "24h":
         for sid in sensor_ids:
-            data = generate_24hour_data(simpleaq_now(), backend_field, sid)
+            if backend_field == "pm2.5_ug_m3" and sid in DATA["sensor_hourly"]:
+                data = DATA["sensor_hourly"][sid]
+            elif (sid, backend_field) in BACKFILLED:
+                data = _hourly_from_buffer(FIELD_BUFFERS[backend_field].get(sid, {}),
+                                           INVERSE_DATA_VAL_DICT[backend_field])
+            else:
+                data = generate_24hour_data(simpleaq_now(), backend_field, sid)
             sensor_name = next((s.name for s in DATA["sensors"] if s.id == sid), sid)
             results[sensor_name] = data
     else:
