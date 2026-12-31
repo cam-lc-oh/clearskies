@@ -144,7 +144,10 @@ export const historicalData = sensors.reduce<Record<string, HistoricalDataPoint[
 }, {});
 
 // Calculate air quality statistics
-export const calculateStatistics = (sensorData: Sensor[]) => {
+export const calculateStatistics = (allSensors: Sensor[]) => {
+  // Skip sensors with no readings in 12 hours; their value would be stale.
+  const live = allSensors.filter(sensor => sensor.lastUpdated != null);
+  const sensorData = live.length ? live : allSensors;
   const pm25Values = sensorData.map(sensor => sensor.pm25);
   
   return {

@@ -11,14 +11,39 @@ import { formatPM25, getAQICategory } from '@/utils/aqiUtils';
 interface SensorHealth {
   id: string;
   name: string;
+  nickname?: string | null;
+  region?: string | null;
   status: 'online' | 'delayed' | 'offline';
-  minutes_since_update: number;
+  /** null when the sensor sent no PM2.5 in the last 12 hours */
+  minutes_since_update: number | null;
   data_quality: number;
+  issues?: string[];
   location: { lat: number; lng: number };
   pm25?: number;
   aqiColor?: string;
   aqiCategory?: string;
 }
+
+interface NotReporting {
+  nickname: string;
+  region: string | null;
+  sheet_id: string | null;
+}
+
+interface NetworkData {
+  sensors: SensorHealth[];
+  not_reporting: NotReporting[];
+  overall_health: number;
+  total: number;
+  online: number;
+}
+
+const formatSince = (minutes: number | null): string => {
+  if (minutes === null) return 'No readings in 12 h';
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  return `${Math.round(minutes / 60)}h ago`;
+};
 
 const statusConfig = {
   online: { icon: CheckCircle2, color: '#4ade80', bg: 'bg-green-50 dark:bg-green-900/20', label: 'Online' },
@@ -30,7 +55,7 @@ interface OutageEvent {
   sensor: string;
   status: 'delayed' | 'offline';
   timestamp: string;
-  minutesAgo: number;
+  minutesAgo: number | null;
 }
 
 const OUTAGE_STORAGE_KEY = 'clearskies_outage_log';
@@ -56,6 +81,7 @@ const saveOutageLog = (log: OutageEvent[]) => {
 const NetworkHealth = () => {
   const [data, setData] = useState<NetworkData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [outageLog, setOutageLog] = useState<OutageEvent[]>([]);
 
   useEffect(() => {
@@ -81,26 +107,9 @@ const NetworkHealth = () => {
           aqiColor: pmMap[s.id]?.color ?? '#9ca3af',
           aqiCategory: pmMap[s.id]?.category ?? 'Unknown',
         }));
-        setData({ ...res.data, sensors: enriched });
+        setData({ ...res.data, sensors: enriched, not_reporting: res.data.not_reporting ?? [] });
       } catch {
-        // Build from sensor data
-        const sensors = sensorData.map((s: any) => ({
-          id: s.id,
-          name: s.name,
-          status: 'online' as const,
-          minutes_since_update: 0,
-          data_quality: 100,
-          location: s.location,
-          pm25: s.pm25,
-          aqiColor: pmMap[s.id]?.color ?? '#9ca3af',
-          aqiCategory: pmMap[s.id]?.category ?? 'Unknown',
-        }));
-        setData({
-          sensors,
-          overall_health: 100,
-          total: sensors.length,
-          online: sensors.length,
-        });
+        setFailed(true);
       }
       setLoading(false);
     };
@@ -151,7 +160,22 @@ const NetworkHealth = () => {
     );
   }
 
-  if (!data) return null;
+  if (!data) {
+    return (
+      <div className="min-h-screen">
+        <Header />
+        <main className="pt-24 pb-16">
+          <div className="max-w-7xl mx-auto px-6 lg:px-8 text-center text-muted-foreground">
+            {failed ? 'Network status is unavailable right now. Try again in a minute.' : null}
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  const offlineCount = data.sensors.filter(s => s.status === 'offline').length + data.not_reporting.length;
+  const needsAttention = data.sensors.filter(s => s.status !== 'online' || (s.issues?.length ?? 0) > 0);
 
   const healthColor = data.overall_health >= 80 ? '#4ade80' : data.overall_health >= 50 ? '#facc15' : '#f87171';
 
@@ -226,13 +250,52 @@ const NetworkHealth = () => {
                 </div>
                 <div>
                   <div className="text-2xl font-bold text-red-500">
-                    {data.sensors.filter(s => s.status === 'offline').length}
+                    {offlineCount}
                   </div>
                   <div className="text-sm text-muted-foreground">Offline</div>
                 </div>
               </div>
             </div>
           </ScrollReveal>
+
+          {/* Monitors that need someone to look at them */}
+          {(data.not_reporting.length > 0 || needsAttention.length > 0) && (
+            <ScrollReveal>
+              <div className="glass-card rounded-xl p-6 mb-8 border border-orange-300/60">
+                <h2 className="text-lg font-semibold mb-1 flex items-center gap-2">
+                  <AlertTriangle className="h-5 w-5 text-orange-500" />
+                  Needs attention
+                </h2>
+                <p className="text-xs text-muted-foreground mb-4">
+                  Monitors that are offline, missing a reading, or listed on the CAM-LC sheet but not sending anything.
+                </p>
+                <ul className="divide-y divide-border text-sm">
+                  {data.not_reporting.map((m) => (
+                    <li key={`nr-${m.nickname}`} className="py-2 flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="font-medium">
+                        {m.nickname}
+                        {m.region && <span className="text-muted-foreground font-normal"> &middot; Region {m.region}</span>}
+                      </span>
+                      <span className="text-red-500">On the sheet, but SimpleAQ has no data from it</span>
+                    </li>
+                  ))}
+                  {needsAttention.map((s) => (
+                    <li key={`na-${s.id}`} className="py-2 flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="font-medium">
+                        {s.nickname || s.name}
+                        {s.region && <span className="text-muted-foreground font-normal"> &middot; Region {s.region}</span>}
+                      </span>
+                      <span className={s.status === 'offline' ? 'text-red-500' : 'text-orange-500'}>
+                        {s.status !== 'online' ? `${statusConfig[s.status].label}, last reading: ${formatSince(s.minutes_since_update)}` : null}
+                        {s.status !== 'online' && (s.issues?.length ?? 0) > 0 ? '; ' : null}
+                        {(s.issues ?? []).filter(i => !i.startsWith('No PM2.5')).join('; ')}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </ScrollReveal>
+          )}
 
           {/* Per-sensor cards */}
           <ScrollReveal delay={0.1}>
@@ -251,7 +314,7 @@ const NetworkHealth = () => {
                     className={`glass-card rounded-xl p-5 ${config.bg}`}
                   >
                     <div className="flex items-center justify-between mb-3">
-                      <h3 className="font-medium text-sm">{sensor.name}</h3>
+                      <h3 className="font-medium text-sm">{sensor.nickname || sensor.name}</h3>
                       <div className="flex items-center gap-1.5">
                         <StatusIcon className="h-4 w-4" style={{ color: config.color }} />
                         <span className="text-xs font-medium" style={{ color: config.color }}>
@@ -299,9 +362,7 @@ const NetworkHealth = () => {
 
                     <div className="flex justify-between text-xs text-muted-foreground">
                       <span>
-                        Last update: {sensor.minutes_since_update < 1 ? 'Just now' :
-                          sensor.minutes_since_update < 60 ? `${sensor.minutes_since_update}m ago` :
-                          `${Math.round(sensor.minutes_since_update / 60)}h ago`}
+                        Last update: {formatSince(sensor.minutes_since_update)}
                       </span>
                       {sensor.status !== 'online' && (
                         <span className="text-orange-500 font-medium">Outage detected</span>
@@ -316,12 +377,14 @@ const NetworkHealth = () => {
           {/* Recent Outages Log */}
           <ScrollReveal delay={0.2}>
             <div className="mt-10">
-              <h2 className="text-xl font-semibold mb-4">Recent Outages (Last 7 Days)</h2>
+              <h2 className="text-xl font-semibold mb-1">Outages seen on this device (last 7 days)</h2>
+              <p className="text-xs text-muted-foreground mb-4">
+                Recorded whenever this page is opened in this browser, so it only covers visits from here.
+              </p>
               {outageLog.length === 0 ? (
                 <div className="glass-card rounded-xl p-8 text-center">
                   <CheckCircle2 className="h-10 w-10 text-green-400 mx-auto mb-3" />
-                  <p className="text-muted-foreground font-medium">No outages recorded</p>
-                  <p className="text-xs text-muted-foreground mt-1">All sensors have been running smoothly</p>
+                  <p className="text-muted-foreground font-medium">None seen from this browser yet</p>
                 </div>
               ) : (
                 <div className="glass-card rounded-xl overflow-hidden">
@@ -331,7 +394,7 @@ const NetworkHealth = () => {
                         <th className="py-3 px-4 text-left text-xs font-medium text-muted-foreground">Sensor</th>
                         <th className="py-3 px-4 text-left text-xs font-medium text-muted-foreground">Status</th>
                         <th className="py-3 px-4 text-left text-xs font-medium text-muted-foreground">When</th>
-                        <th className="py-3 px-4 text-left text-xs font-medium text-muted-foreground">Downtime</th>
+                        <th className="py-3 px-4 text-left text-xs font-medium text-muted-foreground">Seen</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">

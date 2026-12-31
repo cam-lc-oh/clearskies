@@ -31,11 +31,18 @@ const REGION_COLORS: Record<string, string> = {
 const getRegionColor = (region?: string | null): string =>
   (region && REGION_COLORS[region]) || 'rgba(255,255,255,0.7)';
 
-const createColoredIcon = (aqiColor: string, regionColor?: string) => {
+const STALE_COLOR = '#9ca3af';
+const STALE_AFTER_MS = 2 * 60 * 60 * 1000;
+
+/** True when a sensor hasn't sent PM2.5 for 2+ hours (or at all in 12 h). */
+const isStale = (lastUpdated?: string | Date | null): boolean =>
+  !lastUpdated || Date.now() - new Date(String(lastUpdated) + 'Z').getTime() > STALE_AFTER_MS;
+
+const createColoredIcon = (aqiColor: string, regionColor?: string, stale = false) => {
   const ring = regionColor || 'rgba(255,255,255,0.7)';
   return L.divIcon({
     className: 'custom-div-icon',
-    html: `<div style="background-color: ${aqiColor}; width: 42px; opacity: 0.85; height: 42px; border-radius: 50%; box-shadow: 0 0 0 3px ${ring}, 0 0 0 5px ${aqiColor}30; display: flex; align-items: center; justify-content: center;"></div>`,
+    html: `<div style="background-color: ${aqiColor}; width: 42px; opacity: ${stale ? 0.45 : 0.85}; height: 42px; border-radius: 50%; box-shadow: 0 0 0 3px ${ring}, 0 0 0 5px ${aqiColor}30; display: flex; align-items: center; justify-content: center;"></div>`,
     iconSize: [42, 42],
     iconAnchor: [21, 21],
   });
@@ -346,8 +353,9 @@ const AQMap = () => {
               key={sensor.id}
               position={position}
               icon={createColoredIcon(
-                sensor.aqiCategory?.color || '#9ca3af',
+                isStale(sensor.lastUpdated) ? STALE_COLOR : sensor.aqiCategory?.color || STALE_COLOR,
                 getRegionColor((sensor as any).region),
+                isStale(sensor.lastUpdated),
               )}
               eventHandlers={{
                 click: (e) => {
@@ -379,15 +387,21 @@ const AQMap = () => {
                   </div>
 
                   <div className="flex items-center flex-wrap gap-1 mb-2">
-                    <span
-                      className="text-[10px] inline-block px-1.5 py-0.5 rounded-full font-semibold"
-                      style={{
-                        backgroundColor: `${sensor.aqiCategory?.color || '#e5e7eb'}33`,
-                        color: sensor.aqiCategory?.color || '#4b5563'
-                      }}
-                    >
-                      {sensor.aqiCategory?.category || 'N/A'}
-                    </span>
+                    {isStale(sensor.lastUpdated) ? (
+                      <span className="text-[10px] inline-block px-1.5 py-0.5 rounded-full font-semibold bg-gray-200 text-gray-600">
+                        Not reporting
+                      </span>
+                    ) : (
+                      <span
+                        className="text-[10px] inline-block px-1.5 py-0.5 rounded-full font-semibold"
+                        style={{
+                          backgroundColor: `${sensor.aqiCategory?.color || '#e5e7eb'}33`,
+                          color: sensor.aqiCategory?.color || '#4b5563'
+                        }}
+                      >
+                        {sensor.aqiCategory?.category || 'N/A'}
+                      </span>
+                    )}
                     {sensor.trend && sensor.trend !== 'steady' && (
                       <span
                         className="text-[10px] font-semibold text-gray-600"
@@ -442,6 +456,12 @@ const AQMap = () => {
                     </div>
                   </div>
 
+                  {isStale(sensor.lastUpdated) && (
+                    <div className="text-[10px] text-gray-600 mb-1.5">
+                      This monitor hasn&rsquo;t sent particle readings recently, so the values
+                      above may be out of date.
+                    </div>
+                  )}
                   <div className="text-[9px] text-gray-500 text-center mb-1.5">
                     Updated {sensor.lastUpdated ? new Date(sensor.lastUpdated + 'Z').toLocaleString([], {
                       month: 'short',
@@ -564,6 +584,10 @@ const AQILegend = () => {
               <span className="text-foreground/80">{item.label}</span>
             </div>
           ))}
+        </div>
+        <div className="flex items-center gap-2 mb-3 -mt-1">
+          <div className="w-3 h-3 rounded-full border border-border opacity-60" style={{ backgroundColor: '#9ca3af' }} />
+          <span className="text-foreground/80">Not reporting</span>
         </div>
         <div className="font-medium mb-1.5 text-foreground">Region (ring)</div>
         <div className="flex flex-col space-y-1">

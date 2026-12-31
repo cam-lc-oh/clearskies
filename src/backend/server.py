@@ -432,6 +432,7 @@ DATA = {
     "hourly": [],
     "statistics": {},
     "readings_12h": 0,
+    "not_reporting": [],
 }
 
 
@@ -494,7 +495,8 @@ async def generate_sensors_async(sensor_json: dict):
     """Fetch all sensor fields in parallel using httpx.AsyncClient and asyncio.gather."""
     sensors = []
     if not sensor_json:
-        return sensors, [], 0
+        # Fetch failed or came back empty: don't report every monitor offline.
+        return sensors, [], 0, []
 
     # Filter the bbox result down to the sensors CAM-LC curates in the sheet.
     # Matching: the simpleaq dict key is an internal cuid (like 'cm9ufuy...'),
@@ -503,12 +505,19 @@ async def generate_sensors_async(sensor_json: dict):
     # insensitive). If the sheet isn't configured (allowed is empty), fall
     # through to the old bbox-only behavior so nothing breaks during setup.
     allowed = get_allowed_sensors()  # keyed by nickname (lowercased)
+    not_reporting = []
     if allowed:
         sensor_json = {
             sid: data
             for sid, data in sensor_json.items()
             if str(data.get("name") or "").strip().lower() in allowed
         }
+        present = {str(d.get("name") or "").strip().lower() for d in sensor_json.values()}
+        not_reporting = [
+            {"nickname": meta["nickname"], "region": meta["region"], "sheet_id": meta.get("sheet_id")}
+            for key, meta in allowed.items()
+            if key not in present
+        ]
 
     fields = [
         "pm2.5_ug_m3", "pressure_hPa", "temperature_C",
@@ -694,7 +703,7 @@ async def generate_sensors_async(sensor_json: dict):
                 "pm2.5": round(sum(vals) / len(vals), 4),
                 "sensors": len(vals),
             })
-    return sensors, network_hourly, readings_12h
+    return sensors, network_hourly, readings_12h, not_reporting
 
 
 async def _fetch_chunk_async(
@@ -885,6 +894,8 @@ def transform_data_from_url(sensor_id: str, field: str, time: str, range_hours: 
 
 
 def calculate_statistics(sensors: List[Sensor]) -> Dict:
+    # A sensor with no readings in 12 hours would contribute a stale value.
+    sensors = [s for s in sensors if s.lastUpdated is not None] or sensors
     if not sensors:
         return {}
     pm25_values = [sensor.pm25 for sensor in sensors]
@@ -932,13 +943,14 @@ async def refresh_data():
     # fetch_pm25_data makes a blocking HTTP call; run it off the event loop
     # so API requests aren't stalled while a refresh is in progress.
     raw_data = await asyncio.to_thread(fetch_pm25_data)
-    sensors, network_hourly, readings_12h = await generate_sensors_async(raw_data)
+    sensors, network_hourly, readings_12h, not_reporting = await generate_sensors_async(raw_data)
 
     # Publish fresh data first. Alerts run afterwards and can never block it.
     DATA["sensors"] = sensors
     DATA["hourly"] = network_hourly
     DATA["statistics"] = calculate_statistics(sensors)
     DATA["readings_12h"] = readings_12h
+    DATA["not_reporting"] = not_reporting
     print("Data refreshed", datetime.now().isoformat())
 
     try:
@@ -1197,34 +1209,56 @@ async def export_data(
 
 @app.get("/api/network-health")
 def get_network_health():
-    if not DATA["sensors"]:
-        return {"sensors": [], "overall_health": 0}
-
+    """Status of every monitor: online, delayed, offline, or on the CAM-LC
+    sheet but missing from SimpleAQ entirely (not_reporting)."""
     now = utc_now_naive()  # lastUpdated is naive UTC from SimpleAQ timestamps
     sensor_health = []
     for s in DATA["sensors"]:
         last = s.lastUpdated
-        minutes_ago = (now - last).total_seconds() / 60 if last else 999
+        minutes_ago = round((now - last).total_seconds() / 60) if last else None
+        if minutes_ago is not None and minutes_ago < 30:
+            status = "online"
+        elif minutes_ago is not None and minutes_ago < 120:
+            status = "delayed"
+        else:
+            status = "offline"
 
-        if minutes_ago < 30: status = "online"
-        elif minutes_ago < 120: status = "delayed"
-        else: status = "offline"
+        # Twelve straight hours of exactly 0 is a dead particle sensor, not
+        # clean air: the weather readings keep coming while PM stays flat.
+        pm_stuck = last is not None and s.aqiMethod == "nowcast" and s.pm25 == 0
+        issues = []
+        if last is None:
+            issues.append("No PM2.5 readings in the last 12 hours")
+        elif pm_stuck:
+            issues.append("PM2.5 stuck at 0 for 12 hours; particle sensor may need attention")
+        for label, value in (("temperature", s.temperature), ("humidity", s.humidity),
+                             ("pressure", s.pressure)):
+            if value is None:
+                issues.append(f"No {label} reading")
 
-        # -25 for each core reading the sensor isn't currently reporting.
-        # (lastUpdated is None when no recent PM2.5 came back.)
-        missing = [last is None, s.temperature is None, s.humidity is None, s.pressure is None]
-        quality = 100 - 25 * sum(missing)
-
+        # -25 for each core reading that's missing or not trustworthy.
+        missing = [last is None or pm_stuck, s.temperature is None,
+                   s.humidity is None, s.pressure is None]
         sensor_health.append({
-            "id": s.id, "name": s.name, "status": status,
-            "minutes_since_update": round(minutes_ago),
-            "data_quality": max(0, quality),
-            "location": {"lat": s.location.lat, "lng": s.location.lng}
+            "id": s.id, "name": s.name, "nickname": s.nickname, "region": s.region,
+            "status": status,
+            "minutes_since_update": minutes_ago,
+            "data_quality": 100 - 25 * sum(missing),
+            "issues": issues,
+            "location": {"lat": s.location.lat, "lng": s.location.lng},
         })
 
-    online = sum(1 for s in sensor_health if s["status"] == "online")
-    overall = round((online / len(sensor_health)) * 100) if sensor_health else 0
-    return {"sensors": sensor_health, "overall_health": overall, "total": len(sensor_health), "online": online}
+    not_reporting = DATA.get("not_reporting", [])
+    online = sum(1 for x in sensor_health if x["status"] == "online")
+    expected = len(sensor_health) + len(not_reporting)
+    overall = round(online / expected * 100) if expected else 0
+    return {
+        "sensors": sensor_health,
+        "not_reporting": not_reporting,
+        "overall_health": overall,
+        "total": expected,
+        "online": online,
+    }
 
 
 # ----------------------------------------
