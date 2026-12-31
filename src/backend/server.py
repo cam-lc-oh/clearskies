@@ -206,7 +206,7 @@ DATA_VAL_DICT = {
     "pm4": "pm4.0_ug_m3",
     "pm1": "pm1.0_ug_m3",
     "temperature": "temperature_C",
-    "humidity": "humidity_percent",
+    "humidity": "relative_humidity_pct",
     "pressure": "pressure_hPa",
     "voc": "voc_index",
     "nox": "nox_index",
@@ -219,7 +219,34 @@ DATA_VAL_DICT = {
 }
 
 
+# Older SimpleAQ firmware wrote some fields under different names. Devices on
+# that firmware (e.g. "Tracee") report humidity as humidity_percent, while
+# current firmware (SEN5X/SEN6X/BME688/SCD4X drivers) writes
+# relative_humidity_pct. Query every name and merge so both kinds report data.
+LEGACY_FIELD_NAMES: Dict[str, List[str]] = {
+    "relative_humidity_pct": ["humidity_percent"],
+}
+
+
+def field_variants(api_field: str) -> List[str]:
+    return [api_field] + LEGACY_FIELD_NAMES.get(api_field, [])
+
+
+def simpleaq_now() -> str:
+    """Current time in the UTC format SimpleAQ's getgraphdata expects.
+    A naive local timestamp gets read as UTC, which shifts the "latest hour"
+    window by the server's UTC offset on any non-UTC machine."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 INVERSE_DATA_VAL_DICT = {v: k for k, v in DATA_VAL_DICT.items()}
+for _canonical, _legacy in LEGACY_FIELD_NAMES.items():
+    for _name in _legacy:
+        INVERSE_DATA_VAL_DICT[_name] = INVERSE_DATA_VAL_DICT[_canonical]
 
 
 
@@ -332,10 +359,10 @@ class Sensor(BaseModel):
     name: str
     location: Location
     pm25: float
-    temperature: float
-    humidity: float
-    lastUpdated: datetime
-    pressure: float
+    temperature: Optional[float] = None
+    humidity: Optional[float] = None
+    lastUpdated: Optional[datetime] = None
+    pressure: Optional[float] = None
     aqi: Optional[float] = None
     aqiCategory: Optional[AQICategory] = None
     region: Optional[str] = None
@@ -410,7 +437,7 @@ async def _fetch_sensor_field_async(
     range_hours: int,
     timestamp_str: str,
 ) -> tuple:
-    """Fetch a single field for a single sensor. Returns (sensor_id, field, graph_data)."""
+    """Fetch a single field for a single sensor. Returns (sensor_id, field, values, times)."""
     url = (
         f"https://www.simpleaq.org/api/getgraphdata"
         f"?id={sensor_id}&field={field}&rangehours={range_hours}&time={timestamp_str}"
@@ -418,11 +445,13 @@ async def _fetch_sensor_field_async(
     try:
         resp = await client.get(url, timeout=httpx.Timeout(10.0, read=30.0))
         resp.raise_for_status()
-        graph_data = resp.json().get("value", [])
+        body = resp.json()
+        graph_data = body.get("value", []) or []
+        graph_times = body.get("time", []) or []
     except Exception as e:
         print(f"Error fetching {field} for sensor {sensor_id}: {e}")
-        graph_data = []
-    return (sensor_id, field, graph_data)
+        graph_data, graph_times = [], []
+    return (sensor_id, field, graph_data, graph_times)
 
 
 async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
@@ -446,10 +475,11 @@ async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
         }
 
     fields = [
-        "pm2.5_ug_m3", "pressure_hPa", "temperature_C", "humidity_percent",
+        "pm2.5_ug_m3", "pressure_hPa", "temperature_C",
+        *field_variants("relative_humidity_pct"),
         "pm1.0_ug_m3", "voc_index", "nox_index",
     ]
-    timestamp_str = datetime.now().isoformat()
+    timestamp_str = simpleaq_now()
     range_hours = 1
 
     # Build all fetch tasks for all sensors and all fields
@@ -464,15 +494,20 @@ async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
         # Fire all requests in parallel
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    # Organize results by sensor_id
-    # results_map[sensor_id][field] = graph_data
-    results_map: Dict[str, Dict[str, list]] = defaultdict(dict)
+    # results_map[sensor_id][field] = (values, times)
+    results_map: Dict[str, Dict[str, tuple]] = defaultdict(dict)
     for result in results:
         if isinstance(result, Exception):
             print(f"Exception in parallel fetch: {result}")
             continue
-        sid, field, graph_data = result
-        results_map[sid][field] = graph_data
+        sid, field, graph_data, graph_times = result
+        results_map[sid][field] = (graph_data, graph_times)
+
+    def _parse_ts(ts: Any) -> Optional[datetime]:
+        try:
+            return datetime.fromisoformat(str(ts).rstrip("Z")).replace(tzinfo=None)
+        except Exception:
+            return None
 
     # Build Sensor objects from the fetched data
     for sensor_id, sensor_data in sensor_json.items():
@@ -483,63 +518,42 @@ async def generate_sensors_async(sensor_json: dict) -> List[Sensor]:
             value = sensor_data.get("value")
             field_data = results_map.get(sensor_id, {})
 
-            # Extract pm2.5
-            pm25_data = field_data.get("pm2.5_ug_m3", [])
-            if pm25_data and len(pm25_data) > 0:
+            def _latest(api_field: str):
+                """Most recent numeric reading for a field, checking legacy
+                field names too. Returns (value, timestamp) or (None, None).
+                A missing reading stays None; it never becomes 0."""
+                best_val, best_ts = None, None
+                for f in field_variants(api_field):
+                    values, times = field_data.get(f, ([], []))
+                    for i in range(len(values) - 1, -1, -1):
+                        try:
+                            v = float(values[i])
+                        except (TypeError, ValueError):
+                            continue
+                        ts = _parse_ts(times[i]) if i < len(times) else None
+                        if best_val is None or (ts and best_ts and ts > best_ts):
+                            best_val, best_ts = v, ts
+                        break
+                return best_val, best_ts
+
+            # pm2.5: graph data first, then the bbox query's latest value
+            pm25, pm25_ts = _latest("pm2.5_ug_m3")
+            if pm25 is None:
                 try:
-                    pm25 = float(pm25_data[-1])
-                except:
-                    pm25 = 0
-            else:
-                pm25 = float(value) if value is not None else 0
+                    pm25 = float(value) if value is not None else 0.0
+                except (TypeError, ValueError):
+                    pm25 = 0.0
 
-            # Extract pressure
-            pressure_data = field_data.get("pressure_hPa", [])
-            if pressure_data and len(pressure_data) > 0:
-                try:
-                    pressure = float(pressure_data[-1])
-                except:
-                    pressure = 0
-            else:
-                pressure = 0
+            temperature, _ = _latest("temperature_C")
+            humidity, _ = _latest("relative_humidity_pct")
+            pressure, _ = _latest("pressure_hPa")
+            pm1, _ = _latest("pm1.0_ug_m3")
+            voc_index, _ = _latest("voc_index")
+            nox_index, _ = _latest("nox_index")
 
-            # Extract temperature
-            temperature_data = field_data.get("temperature_C", [])
-            if temperature_data and len(temperature_data) > 0:
-                try:
-                    temperature = float(temperature_data[-1])
-                except:
-                    temperature = 0
-            else:
-                temperature = 0
-
-            # Extract humidity
-            humidity_data = field_data.get("humidity_percent", [])
-            if humidity_data and len(humidity_data) > 0:
-                try:
-                    humidity = float(humidity_data[-1])
-                except:
-                    humidity = 0
-            else:
-                humidity = 0
-
-            try:
-                last_updated = datetime.fromisoformat(timestamp_str)
-            except Exception:
-                last_updated = datetime.now()
-
-            def _last_float(field_key: str):
-                arr = field_data.get(field_key, [])
-                if arr:
-                    try:
-                        return float(arr[-1])
-                    except Exception:
-                        return None
-                return None
-
-            pm1 = _last_float("pm1.0_ug_m3")
-            voc_index = _last_float("voc_index")
-            nox_index = _last_float("nox_index")
+            # When the sensor itself last reported (UTC, naive). Falls back to
+            # None rather than "now" so stale sensors aren't shown as fresh.
+            last_updated = pm25_ts
 
             allowed_meta = (
                 allowed.get(str(name or "").strip().lower(), {}) if allowed else {}
@@ -636,10 +650,12 @@ async def generate_historical_data(
     # fetch all chunks in parallel
     async with httpx.AsyncClient() as client:
         tasks = [
-            _fetch_chunk_async(client, sensor_id, api_field, et, chunk_hours)
+            _fetch_chunk_async(client, sensor_id, f, et, chunk_hours)
+            for f in field_variants(api_field)
             for et in end_times
         ]
-        chunks: List[Dict[str, Any]] = await asyncio.gather(*tasks)
+        gathered = await asyncio.gather(*tasks, return_exceptions=True)
+    chunks: List[Dict[str, Any]] = [c for c in gathered if not isinstance(c, Exception)]
 
 
     # aggregate: raw -> hourly buckets -> daily buckets
@@ -697,14 +713,17 @@ async def generate_historical_data(
 
 
 def generate_24hour_data(time, field, sensor_id) -> List[HourlyDataPoint]:
-    raw = transform_data_from_url(sensor_id, field, time, 24)
-
-
-    # Parse timestamps and values
-    records = [
-        (datetime.fromisoformat(ts.rstrip("Z")).replace(tzinfo=timezone.utc), float(val))
-        for ts, val in zip(raw["time"], raw["value"])
-    ]
+    records = []
+    for variant in field_variants(field):
+        raw = transform_data_from_url(sensor_id, variant, time, 24)
+        for ts, val in zip(raw.get("time", []), raw.get("value", [])):
+            try:
+                records.append((
+                    datetime.fromisoformat(str(ts).rstrip("Z")).replace(tzinfo=timezone.utc),
+                    float(val),
+                ))
+            except (TypeError, ValueError):
+                continue
 
     # Group data by hour
     hourly_data = {}
@@ -720,7 +739,6 @@ def generate_24hour_data(time, field, sensor_id) -> List[HourlyDataPoint]:
     for hour in sorted(hourly_data.keys()):
         values = hourly_data[hour]
         metric_avg = sum(values) / len(values)
-        aqi = calculate_aqi(metric_avg)
 
         data_point = {
             "time": hour.strftime("%Y-%m-%dT%H:00:00")
@@ -837,7 +855,7 @@ async def refresh_data():
     # Only generate hourly data for the first available sensor
     if sensors:
         default_sensor_id = sensors[0].id
-        hourly = generate_24hour_data(datetime.now().isoformat(), "pm2.5_ug_m3", default_sensor_id)
+        hourly = generate_24hour_data(simpleaq_now(), "pm2.5_ug_m3", default_sensor_id)
     else:
         hourly = []
 
@@ -931,7 +949,7 @@ async def _refresh_historical_cache(cache_key, sensor_id, backend_field, time_ra
 
 @app.get("/api/hourly")
 def get_hourly(sensor_id: Optional[str] = Query(None), metric: Optional[str] = Query(None)):
-    now = datetime.now().isoformat()
+    now = simpleaq_now()
 
     if not sensor_id:
         if not DATA["sensors"]:
@@ -973,16 +991,24 @@ def get_breathability():
     if not DATA["sensors"]:
         return {"score": 0, "label": "No data", "description": "No sensors available"}
     sensors = DATA["sensors"]
-    avg_pm25 = sum(s.pm25 for s in sensors) / len(sensors)
-    avg_humidity = sum(s.humidity for s in sensors) / len(sensors)
-    avg_temp = sum(s.temperature for s in sensors) / len(sensors)
+
+    def _avg(attr):
+        vals = [getattr(s, attr) for s in sensors if getattr(s, attr) is not None]
+        return sum(vals) / len(vals) if vals else None
+
+    avg_pm25 = _avg("pm25") or 0.0
+    avg_humidity = _avg("humidity")
+    avg_temp = _avg("temperature")
 
     pm25_score = max(0, 100 - (avg_pm25 / 50) * 100)
-    temp_ideal = 21
-    temp_score = max(0, 100 - abs(avg_temp - temp_ideal) * 5)
-    humidity_score = max(0, 100 - abs(avg_humidity - 45) * 2)
+    temp_score = max(0, 100 - abs(avg_temp - 21) * 5) if avg_temp is not None else None
+    humidity_score = max(0, 100 - abs(avg_humidity - 45) * 2) if avg_humidity is not None else None
 
-    score = round(pm25_score * 0.6 + temp_score * 0.2 + humidity_score * 0.2)
+    # Weight PM2.5 60/20/20 with temp and humidity; if a weather metric has no
+    # data anywhere, drop it and renormalize instead of scoring it as 0.
+    parts = [(pm25_score, 0.6), (temp_score, 0.2), (humidity_score, 0.2)]
+    parts = [(v, w) for v, w in parts if v is not None]
+    score = round(sum(v * w for v, w in parts) / sum(w for _, w in parts))
     score = max(0, min(100, score))
 
     if score >= 80: label, desc = "Excellent", "Perfect conditions for outdoor activities"
@@ -992,7 +1018,11 @@ def get_breathability():
     else: label, desc = "Very Poor", "Everyone should limit outdoor exposure"
 
     return {"score": score, "label": label, "description": desc,
-            "components": {"pm25": round(pm25_score), "temperature": round(temp_score), "humidity": round(humidity_score)}}
+            "components": {
+                "pm25": round(pm25_score),
+                "temperature": round(temp_score) if temp_score is not None else None,
+                "humidity": round(humidity_score) if humidity_score is not None else None,
+            }}
 
 
 @app.get("/api/streak")
@@ -1012,7 +1042,7 @@ async def get_streak():
     streak = 0
     for day in reversed(history):
         pm25_val = day.get("pm2.5")
-        if pm25_val is not None and pm25_val <= 12:
+        if pm25_val is not None and pm25_val <= AQI_BREAKPOINTS[0]["max"]:
             streak += 1
         else:
             break
@@ -1030,7 +1060,7 @@ async def compare_sensors(
     results = {}
     if time_range == "24h":
         for sid in sensor_ids:
-            data = generate_24hour_data(datetime.now().isoformat(), backend_field, sid)
+            data = generate_24hour_data(simpleaq_now(), backend_field, sid)
             sensor_name = next((s.name for s in DATA["sensors"] if s.id == sid), sid)
             results[sensor_name] = data
     else:
@@ -1077,7 +1107,7 @@ def get_network_health():
     if not DATA["sensors"]:
         return {"sensors": [], "overall_health": 0}
 
-    now = datetime.now()
+    now = utc_now_naive()  # lastUpdated is naive UTC from SimpleAQ timestamps
     sensor_health = []
     for s in DATA["sensors"]:
         last = s.lastUpdated
@@ -1087,11 +1117,10 @@ def get_network_health():
         elif minutes_ago < 120: status = "delayed"
         else: status = "offline"
 
-        quality = 100
-        if s.pm25 == 0: quality -= 25
-        if s.temperature == 0: quality -= 25
-        if s.humidity == 0: quality -= 25
-        if s.pressure == 0: quality -= 25
+        # -25 for each core reading the sensor isn't currently reporting.
+        # (lastUpdated is None when no recent PM2.5 came back.)
+        missing = [last is None, s.temperature is None, s.humidity is None, s.pressure is None]
+        quality = 100 - 25 * sum(missing)
 
         sensor_health.append({
             "id": s.id, "name": s.name, "status": status,

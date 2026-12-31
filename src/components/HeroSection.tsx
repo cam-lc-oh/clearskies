@@ -17,15 +17,21 @@ import ScrollReveal from '@/components/ScrollReveal';
 // If breathability API fails, compute locally
 const computeLocalBreathability = (sensors: any[]) => {
   if (!sensors.length) return { score: 0, label: 'No data', description: 'No sensors available' };
-  const avgPm25 = sensors.reduce((sum: number, s: any) => sum + s.pm25, 0) / sensors.length;
-  const avgTemp = sensors.reduce((sum: number, s: any) => sum + s.temperature, 0) / sensors.length;
-  const avgHumidity = sensors.reduce((sum: number, s: any) => sum + s.humidity, 0) / sensors.length;
+  // Average only sensors that actually report each reading.
+  const avgOf = (key: string): number | null => {
+    const vals = sensors.map((s: any) => s[key]).filter((v: any) => typeof v === 'number');
+    return vals.length ? vals.reduce((a: number, b: number) => a + b, 0) / vals.length : null;
+  };
+  const avgPm25 = avgOf('pm25') ?? 0;
+  const avgTemp = avgOf('temperature');
+  const avgHumidity = avgOf('humidity');
 
-  const pm25Score = Math.max(0, 100 - (avgPm25 / 50) * 100);
-  const tempScore = Math.max(0, 100 - Math.abs(avgTemp - 21) * 5);
-  const humidityScore = Math.max(0, 100 - Math.abs(avgHumidity - 45) * 2);
+  const parts: Array<[number, number]> = [[Math.max(0, 100 - (avgPm25 / 50) * 100), 0.6]];
+  if (avgTemp != null) parts.push([Math.max(0, 100 - Math.abs(avgTemp - 21) * 5), 0.2]);
+  if (avgHumidity != null) parts.push([Math.max(0, 100 - Math.abs(avgHumidity - 45) * 2), 0.2]);
+  const weighted = parts.reduce((a, [v, w]) => a + v * w, 0) / parts.reduce((a, [, w]) => a + w, 0);
 
-  const score = Math.round(Math.max(0, Math.min(100, pm25Score * 0.6 + tempScore * 0.2 + humidityScore * 0.2)));
+  const score = Math.round(Math.max(0, Math.min(100, weighted)));
 
   let label: string, description: string;
   if (score >= 80) { label = 'Excellent'; description = 'Perfect conditions for outdoor activities'; }

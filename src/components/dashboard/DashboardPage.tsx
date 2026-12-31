@@ -195,13 +195,19 @@ useEffect(() => {
           />
           <DataCard
             title="Average Temperature"
-            value={`${(realSensors.reduce((sum, s) => sum + s.temperature, 0) / realSensors.length).toFixed(1)} °C`}
+            value={(() => {
+              const vals = realSensors.map((s) => s.temperature).filter((v): v is number => v != null);
+              return vals.length ? `${(vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)} °C` : '—';
+            })()}
             icon={<Thermometer className="h-5 w-5 text-primary" />}
             description="Mean temperature across stations"
           />
           <DataCard
             title="Average Humidity"
-            value={`${Math.round(realSensors.reduce((sum, s) => sum + s.humidity, 0) / realSensors.length)}%`}
+            value={(() => {
+              const vals = realSensors.map((s) => s.humidity).filter((v): v is number => v != null);
+              return vals.length ? `${Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)}%` : '—';
+            })()}
             icon={<CloudRain className="h-5 w-5 text-primary" />}
             description="Mean humidity across stations"
           />

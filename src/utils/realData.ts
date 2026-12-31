@@ -9,9 +9,11 @@ export interface Sensor {
     lng: number;
   };
   pm25: number;
-  temperature: number;
-  humidity: number;
-  lastUpdated: Date;
+  /** null when the sensor isn't currently reporting this reading. */
+  temperature: number | null;
+  humidity: number | null;
+  /** When the sensor itself last reported (UTC, no "Z" suffix). */
+  lastUpdated: Date | string | null;
   aqi?: number;
   aqiCategory?: {
     category: string;

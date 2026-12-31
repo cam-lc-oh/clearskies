@@ -87,6 +87,10 @@ const DataTable = () => {
     };
     const aValue = getValue(a, sortConfig.key);
     const bValue = getValue(b, sortConfig.key);
+    // Sensors missing a reading always sort to the bottom.
+    const aMissing = aValue == null;
+    const bMissing = bValue == null;
+    if (aMissing || bMissing) return aMissing === bMissing ? 0 : aMissing ? 1 : -1;
     if (aValue < bValue) {
       return sortConfig.direction === 'ascending' ? -1 : 1;
     }
@@ -296,18 +300,19 @@ const DataTable = () => {
                     {sensor.aqiCategory?.category}
                   </div>
                 </td>
-                <td className="py-3 px-4 text-sm">{sensor.temperature.toFixed(1)} °C</td>
-                <td className="py-3 px-4 text-sm">{sensor.humidity.toFixed(0)}%</td>
+                <td className="py-3 px-4 text-sm">{sensor.temperature != null ? `${sensor.temperature.toFixed(1)} °C` : '—'}</td>
+                <td className="py-3 px-4 text-sm">{sensor.humidity != null ? `${sensor.humidity.toFixed(0)}%` : '—'}</td>
                 <td className="py-3 px-4 text-sm">
-                 {new Date(sensor.lastUpdated+ 'Z').toLocaleString(undefined, {
-  year: 'numeric',
-  month: 'short',
-  day: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: true,
-})}
-
+                  {sensor.lastUpdated
+                    ? new Date(sensor.lastUpdated + 'Z').toLocaleString(undefined, {
+                        year: 'numeric',
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true,
+                      })
+                    : '—'}
                 </td>
               </tr>
             ))}
